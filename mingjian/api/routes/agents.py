@@ -4,6 +4,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Body, HTTPException
 
 from ...infra import store
+from ...runtime import research
 from ...services import memory, skills
 
 router = APIRouter(tags=["研究助理"])
@@ -45,6 +46,61 @@ def run_skill(data: dict | None = Body(default=None)):
                     reason=f"{skills.brief(args)}｜{'成功' if res.get('ok') else '失败'}"
                            f"｜{res.get('elapsed_ms')}ms", actor="业务用户")
     return res
+
+
+@router.post("/api/research-assistant/tasks")
+def create_task(data: dict | None = Body(default=None)):
+    data = data or {}
+    try:
+        task = research.start((data.get("template") or "").strip(),
+                              data.get("params") or {})
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    store.add_audit("", task["id"], "research_start", task["template"],
+                    reason=f"{task['title']}｜{len(task['steps'])} 步", actor="业务用户")
+    return {"ok": True, "task": task}
+
+
+@router.get("/api/research-assistant/tasks")
+def list_tasks(limit: int = 20):
+    return {"tasks": research.listing(limit), "status_text": research.STATUS_TEXT}
+
+
+@router.get("/api/research-assistant/templates")
+def list_templates():
+    return {"templates": research.templates()}
+
+
+@router.get("/api/research-assistant/tasks/{tid}")
+def get_task(tid: str):
+    task = research.get(tid)
+    if not task:
+        raise HTTPException(404, "研究任务不存在")
+    return {"task": task, "status_text": research.STATUS_TEXT}
+
+
+@router.post("/api/research-assistant/tasks/{tid}/cancel")
+def cancel_task(tid: str):
+    try:
+        task = research.cancel(tid)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    store.add_audit("", task["id"], "research_cancel", task["template"],
+                    reason=f"{task['title']}｜已取消", actor="业务用户")
+    return {"ok": True, "task": task}
+
+
+@router.post("/api/research-assistant/tasks/{tid}/resume")
+def resume_task(tid: str):
+    try:
+        task = research.resume(tid)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    done = sum(1 for s in task["steps"] if s.get("status") == "ok")
+    store.add_audit("", task["id"], "research_resume", task["template"],
+                    reason=f"{task['title']}｜已完成 {done}/{len(task['steps'])} 步后续跑",
+                    actor="业务用户")
+    return {"ok": True, "task": task}
 
 
 @router.post("/api/research-assistant/memory")

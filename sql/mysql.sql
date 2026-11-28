@@ -132,6 +132,20 @@ CREATE TABLE IF NOT EXISTS `schedules` (
   KEY `idx_sched_next` (`enabled`, `next_run_at`)
 );
 
+CREATE TABLE IF NOT EXISTS `research_tasks` (
+  `id` VARCHAR(255) PRIMARY KEY,
+  `template` VARCHAR(255),
+  `title` VARCHAR(255),
+  `status` VARCHAR(255),
+  `params` TEXT,
+  `steps` LONGTEXT,
+  `result` LONGTEXT,
+  `error` TEXT,
+  `created_at` VARCHAR(255),
+  `finished_at` VARCHAR(255),
+  KEY `idx_research_created` (`created_at`)
+);
+
 CREATE TABLE IF NOT EXISTS `memory` (
   `id` VARCHAR(255) PRIMARY KEY,
   `scope` VARCHAR(255) NOT NULL DEFAULT 'global',

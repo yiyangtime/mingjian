@@ -196,6 +196,22 @@ TABLES: tuple[Table, ...] = (
         indexes=(("idx_sched_next", ("enabled", "next_run_at")),),
     ),
     Table(
+        "research_tasks",
+        cols=(
+            Col("id", pk=True),                    # 任务编号 RTyyyymmddHHMMSS-XXXX
+            Col("template"),                        # company_brief / policy_match / competitor_leads
+            Col("title"),
+            Col("status"),                          # queued / running / done / failed / cancelled
+            Col("params", "text"),                  # JSON：模板参数
+            Col("steps", "long"),                   # JSON：步骤、输入与每步输出摘要
+            Col("result", "long"),                  # JSON：汇总成稿（板块与条目）
+            Col("error", "text"),
+            Col("created_at"),
+            Col("finished_at"),
+        ),
+        indexes=(("idx_research_created", ("created_at",)),),
+    ),
+    Table(
         "memory",
         cols=(
             Col("id", pk=True),

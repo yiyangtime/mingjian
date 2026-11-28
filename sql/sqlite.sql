@@ -137,6 +137,21 @@ CREATE TABLE IF NOT EXISTS schedules (
 
 CREATE INDEX IF NOT EXISTS idx_sched_next ON schedules (enabled, next_run_at);
 
+CREATE TABLE IF NOT EXISTS research_tasks (
+  id TEXT PRIMARY KEY,
+  template TEXT,
+  title TEXT,
+  status TEXT,
+  params TEXT,
+  steps TEXT,
+  result TEXT,
+  error TEXT,
+  created_at TEXT,
+  finished_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_research_created ON research_tasks (created_at);
+
 CREATE TABLE IF NOT EXISTS memory (
   id TEXT PRIMARY KEY,
   scope TEXT NOT NULL DEFAULT 'global',

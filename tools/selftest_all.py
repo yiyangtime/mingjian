@@ -10,6 +10,7 @@
   政策取数      —— 行业词优先级、省份识别、政策标题判定、相关度打分、批次落库与回填
   竞品矩阵      —— 维度×公司对齐，空维度不占行
   技能与记忆    —— 注册表拦截、参数校验、记忆去重/召回/删除、上下文预算截断
+  研究任务      —— 模板参数校验、多步执行与成稿、取消与续跑、列表摘要
   调度与落库    —— 每天/每周下次触发时间、事件 seq、检查点、定时任务读写、审计分页总数
   离线优化      —— 候选校验、基线对照、门禁拒绝、草案抽取、待标注采集、上线与回滚
 
@@ -27,7 +28,7 @@ from mingjian.config import CFG
 from mingjian.core import context, verify
 from mingjian.infra import llm, llmcfg, push, scheduler, store
 from mingjian.infra.sources import cninfo
-from mingjian.runtime import compare
+from mingjian.runtime import compare, research
 from mingjian.services import (
     discover,
     extract,
@@ -207,6 +208,103 @@ def _audit_page_total():
         rows, total = store.audit_page(q="不存在的词")
         assert total == 0 and not rows, (total, rows)
     finally:
+        if getattr(store._local, "conn", None) is not None:
+            store._local.conn.close()
+        store._local.conn = old_conn
+        store.DB_PATH = old_path
+        store.DB_URL = old_url
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+@case("研究任务：模板参数校验、多步执行成稿、取消与续跑")
+def _research_tasks():
+    import shutil
+    import tempfile
+    import time
+    tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_research_"))
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    store.DB_PATH = tmpdir / "t.db"
+    store.DB_URL = ""
+    store._local.conn = None
+    old_run = skills.run
+    calls: list[str] = []
+
+    def fake(name, args=None):
+        calls.append(name)
+        data = {
+            "entity.resolve": {"found": True, "entity": {
+                "short_name": "示例公司", "code": "000001", "market": "A股"}},
+            "metric.query": {"ok": True,
+                             "rows": [{"period": "2026三季报", "value": 12.3,
+                                       "unit": "亿元", "yoy": 5.5}],
+                             "metric": {"name": "营业收入", "unit": "亿元",
+                                        "caliber": "示例口径"}},
+            "news.collect": {"count": 2, "items": [{
+                "title": "示例新闻", "url": "https://example.com/n",
+                "source": "测试", "published_at": "2026-11-01 10:00"}]},
+            "memory.recall": {"count": 1, "items": [{
+                "kind": "fact", "kind_label": "事实", "content": "示例记忆"}]},
+            "policy.scan": {"files": 2, "stats": {}, "skipped": [], "docs": [{
+                "title": "示例政策", "url": "https://example.com/p", "source": "测试",
+                "published_at": "2026-10-01", "body": "支持示例产品"}]},
+            "discover.competitors": {
+                "candidates": [{"name": "候选A", "count": 2, "listed": False,
+                                "code": "", "evidence": {"url": "https://example.com/c"}}],
+                "fetched": 1, "scanned": 3, "queries": ["示例产品"], "notes": []},
+        }[name]
+        return {"ok": True, "skill": name, "side_effect": "none",
+                "elapsed_ms": 1, "data": data}
+
+    def wait(tid, timeout=8):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            t = research.get(tid)
+            if t and t["status"] in ("done", "failed", "cancelled"):
+                return t
+            time.sleep(0.03)
+        raise AssertionError("研究任务超时未结束")
+
+    try:
+        store.init()
+        ids = [t["id"] for t in research.templates()]
+        assert set(ids) == {"company_brief", "policy_match", "competitor_leads"}, ids
+        for bad in (lambda: research.start("nope", {}),
+                    lambda: research.start("company_brief", {})):
+            try:
+                bad()
+                assert False, "无效请求未被拒绝"
+            except ValueError:
+                pass
+
+        skills.run = fake
+        task = wait(research.start("company_brief", {"company": "示例公司", "days": 30})["id"])
+        assert task["status"] == "done", task
+        assert all(s["status"] == "ok" for s in task["steps"]), task["steps"]
+        assert calls.count("metric.query") == 3, calls
+        secs = [s["title"] for s in task["result"]["sections"]]
+        assert "关键指标" in secs and "近期资讯" in secs, secs
+
+        # 取消：当前步骤跑完后停在边界；已完成的步骤保留，续跑只补未完成的
+        def slow(name, args=None):
+            time.sleep(0.15)
+            return fake(name, args)
+        skills.run = slow
+        t2 = research.start("competitor_leads", {"products": "示例产品"})
+        research.cancel(t2["id"])
+        t2 = wait(t2["id"])
+        assert t2["status"] == "cancelled", t2["status"]
+        deadline = time.time() + 5
+        while t2["id"] in research._ACTIVE and time.time() < deadline:
+            time.sleep(0.02)
+        skills.run = fake
+        t2 = wait(research.resume(t2["id"])["id"])
+        assert t2["status"] == "done", t2
+        assert all(s["status"] == "ok" for s in t2["steps"]), t2["steps"]
+
+        rows = research.listing(10)
+        assert len(rows) == 2 and "steps" not in rows[0], rows
+    finally:
+        skills.run = old_run
         if getattr(store._local, "conn", None) is not None:
             store._local.conn.close()
         store._local.conn = old_conn

@@ -201,6 +201,20 @@ CREATE TABLE IF NOT EXISTS settings (
   value TEXT NOT NULL,           -- JSON 原文
   updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS research_tasks (
+  id TEXT PRIMARY KEY,           -- 任务编号 RTyyyymmddHHMMSS-XXXX
+  template TEXT,                 -- 模板：company_brief / policy_match / competitor_leads
+  title TEXT,
+  status TEXT,                   -- queued / running / done / failed / cancelled
+  params TEXT,                   -- JSON：模板参数
+  steps TEXT,                    -- JSON：步骤、输入与每步输出摘要（逐步留痕）
+  result TEXT,                   -- JSON：汇总成稿（板块与条目）
+  error TEXT,
+  created_at TEXT,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_research_created ON research_tasks(created_at);
 """
 
 
@@ -441,6 +455,74 @@ def table_counts() -> dict:
         except Exception:  # noqa: BLE001
             out[name] = 0
     return out
+
+
+# ---------------- research tasks ----------------
+
+
+def _research_row(row) -> dict:
+    """JSON 字段反序列化；损坏时退回空值，不让一条脏数据拖垮列表。"""
+    t = dict(row)
+    for f, empty in (("params", {}), ("steps", []), ("result", None)):
+        raw = t.get(f)
+        if isinstance(raw, str) and raw:
+            try:
+                t[f] = json.loads(raw)
+            except Exception:  # noqa: BLE001
+                t[f] = empty
+        elif raw is None:
+            t[f] = empty
+    return t
+
+
+def create_research_task(task: dict) -> None:
+    """落一条研究任务；步骤输出在每一步结束后原位更新。"""
+    with tx() as c:
+        c.execute(
+            "INSERT INTO research_tasks (id,template,title,status,params,steps,result,error,"
+            "created_at,finished_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (task["id"], task["template"], task["title"], task["status"],
+             json.dumps(task.get("params") or {}, ensure_ascii=False),
+             json.dumps(task.get("steps") or [], ensure_ascii=False),
+             json.dumps(task.get("result"), ensure_ascii=False) if task.get("result") is not None else None,
+             task.get("error") or "", task["created_at"], task.get("finished_at")),
+        )
+
+
+def save_research_task(task: dict) -> None:
+    with tx() as c:
+        c.execute(
+            "UPDATE research_tasks SET status=?, steps=?, result=?, error=?, finished_at=? WHERE id=?",
+            (task["status"], json.dumps(task.get("steps") or [], ensure_ascii=False),
+             json.dumps(task.get("result"), ensure_ascii=False) if task.get("result") is not None else None,
+             task.get("error") or "", task.get("finished_at"), task["id"]),
+        )
+
+
+def get_research_task(tid: str):
+    row = conn().execute("SELECT * FROM research_tasks WHERE id=?", (tid,)).fetchone()
+    return _research_row(row) if row else None
+
+
+def list_research_tasks(limit: int = 20):
+    """列表只取摘要列：steps/result 体积大，详情接口再取。"""
+    rows = conn().execute(
+        "SELECT id,template,title,status,created_at,finished_at,error "
+        "FROM research_tasks ORDER BY created_at DESC, id DESC LIMIT ?",
+        (max(1, int(limit)),),
+    ).fetchall()
+    return [dict(r) for r in rows]
+
+
+def reconcile_interrupted_research_tasks() -> int:
+    """服务重启后，内存里的研究线程已不在，queued/running 落成失败以便续跑。"""
+    with tx() as c:
+        cur = c.execute(
+            "UPDATE research_tasks SET status='failed', finished_at=?, error=? "
+            "WHERE status IN ('queued','running')",
+            (now(), "服务重启，研究任务被中断；可续跑"),
+        )
+        return cur.rowcount or 0
 
 
 # ---------------- companies ----------------

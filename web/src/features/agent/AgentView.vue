@@ -4,6 +4,7 @@ import AppHeader from '../../shared/components/AppHeader.vue'
 import { api } from '../../shared/api'
 import { toast } from '../../shared/composables/toast'
 import { confirmAsk } from '../../shared/composables/confirm'
+import ResearchTasksCard from './components/ResearchTasksCard.vue'
 
 interface FieldSpec {
   type: string
@@ -329,6 +330,8 @@ onMounted(async () => {
         </div>
       </section>
     </div>
+
+    <ResearchTasksCard />
 
     <section class="card mem">
       <div class="card-h">

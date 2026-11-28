@@ -47,6 +47,9 @@ async def _lifespan(app: FastAPI):
     stale = store.reconcile_interrupted_runs()
     if stale:
         LOG.warning("已将 %d 个上次中断的运行标记为失败（可从断点续跑）", stale)
+    stale_research = store.reconcile_interrupted_research_tasks()
+    if stale_research:
+        LOG.warning("已将 %d 个上次中断的研究任务标记为失败（可续跑）", stale_research)
     # 定时任务只在 serve 进程里跑：CLI 的 sched 命令只管理定义，不常驻
     if scheduler.start(jobs._start_scheduled):
         LOG.info("定时调度线程已启动（每 20 秒检查一次）")
