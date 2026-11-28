@@ -210,6 +210,7 @@ CREATE TABLE IF NOT EXISTS research_tasks (
   params TEXT,                   -- JSON：模板参数
   steps TEXT,                    -- JSON：步骤、输入与每步输出摘要（逐步留痕）
   result TEXT,                   -- JSON：汇总成稿（板块与条目）
+  source TEXT,                   -- 来源：schedule=定时任务，空=页面创建
   error TEXT,
   created_at TEXT,
   finished_at TEXT
@@ -255,6 +256,7 @@ _PATCH_COLUMNS = {
     "companies": (("website", "TEXT"),),
     "runs": (("judgments", "TEXT"),),
     "facts": (("conflict", "INTEGER DEFAULT 0"), ("conflict_note", "TEXT")),
+    "research_tasks": (("source", "TEXT"),),
 }
 
 
@@ -479,13 +481,14 @@ def create_research_task(task: dict) -> None:
     """落一条研究任务；步骤输出在每一步结束后原位更新。"""
     with tx() as c:
         c.execute(
-            "INSERT INTO research_tasks (id,template,title,status,params,steps,result,error,"
-            "created_at,finished_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO research_tasks (id,template,title,status,params,steps,result,source,"
+            "error,created_at,finished_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             (task["id"], task["template"], task["title"], task["status"],
              json.dumps(task.get("params") or {}, ensure_ascii=False),
              json.dumps(task.get("steps") or [], ensure_ascii=False),
              json.dumps(task.get("result"), ensure_ascii=False) if task.get("result") is not None else None,
-             task.get("error") or "", task["created_at"], task.get("finished_at")),
+             task.get("source") or "", task.get("error") or "", task["created_at"],
+             task.get("finished_at")),
         )
 
 
@@ -507,7 +510,7 @@ def get_research_task(tid: str):
 def list_research_tasks(limit: int = 20):
     """列表只取摘要列：steps/result 体积大，详情接口再取。"""
     rows = conn().execute(
-        "SELECT id,template,title,status,created_at,finished_at,error "
+        "SELECT id,template,title,status,source,created_at,finished_at,error "
         "FROM research_tasks ORDER BY created_at DESC, id DESC LIMIT ?",
         (max(1, int(limit)),),
     ).fetchall()

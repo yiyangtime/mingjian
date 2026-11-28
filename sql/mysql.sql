@@ -140,6 +140,7 @@ CREATE TABLE IF NOT EXISTS `research_tasks` (
   `params` TEXT,
   `steps` LONGTEXT,
   `result` LONGTEXT,
+  `source` VARCHAR(255),
   `error` TEXT,
   `created_at` VARCHAR(255),
   `finished_at` VARCHAR(255),

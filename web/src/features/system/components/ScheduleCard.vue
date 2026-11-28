@@ -13,7 +13,7 @@ const acting = ref('')
 
 const emit = defineEmits<{ (e: 'changed'): void }>()
 
-const KIND_LABEL: Record<string, string> = { run: '企业洞察', compare: '竞品追踪' }
+const KIND_LABEL: Record<string, string> = { run: '企业洞察', compare: '竞品追踪', research: '研究任务' }
 
 async function load(): Promise<void> {
   busy.value = true

@@ -332,6 +332,27 @@ def cmd_sched(args) -> int:
                     pass
         print(f"\n明鉴 · 立即执行定时任务 {s['id']}（{s.get('name')}）")
         print("=" * 62)
+        if s.get("kind") == "research":
+            from .runtime import research
+            task = research.start(str(params.get("template") or ""),
+                                  params.get("args") or {}, source="schedule")
+            print(f"研究任务：{task['id']}（{task['title']}）")
+            deadline = time.time() + 600
+            while time.time() < deadline:
+                task = research.get(task["id"]) or task
+                if task["status"] in ("done", "failed", "cancelled"):
+                    break
+                time.sleep(1)
+            print(f"状态：{research.STATUS_TEXT.get(task['status'], task['status'])}")
+            md = OUT_DIR / f"研究任务_{task['id']}.md"
+            for _ in range(20):
+                if md.exists():
+                    break
+                time.sleep(0.1)
+            if md.exists():
+                print(f"成稿：{md}")
+            store.mark_schedule_run(s["id"], task["id"])
+            return 0 if task["status"] == "done" else 1
         if s.get("kind") == "compare":
             from .runtime import compare
             names = [str(c).strip() for c in (params.get("companies") or []) if str(c).strip()]
@@ -352,7 +373,7 @@ def cmd_sched(args) -> int:
         store.mark_schedule_run(s["id"], res["run_id"])
         return 0
 
-    if not args.company and not args.companies:
+    if not args.company and not args.companies and not args.template:
         rows = store.list_schedules()
         if not rows:
             print("还没有定时任务。新建：python -m mingjian sched --company 某某科技 --daily --time 09:00")
@@ -374,7 +395,27 @@ def cmd_sched(args) -> int:
         print(f"调度规则有误：{e}")
         return 1
 
-    if args.companies:
+    if args.template:
+        from .runtime import research
+        tpl = next((t for t in research.templates() if t["id"] == args.template), None)
+        if not tpl:
+            print(f"未知研究模板：{args.template}")
+            return 1
+        avail = {"company": (args.company or "").strip(), "days": args.days,
+                 "keyword": (args.keyword or "").strip(),
+                 "products": (args.products or "").strip(),
+                 "region": (args.region or "").strip()}
+        try:
+            tpl, norm = research.normalize(
+                args.template, {k: avail[k] for k in tpl["params"] if avail.get(k)})
+        except ValueError as e:
+            print(f"研究任务参数有误：{e}")
+            return 1
+        kind = "research"
+        params = {"template": args.template, "args": norm}
+        probe = norm.get("company") or norm.get("keyword") or norm.get("products") or ""
+        default_name = tpl["title"] + (f" · {probe}" if probe else "")
+    elif args.companies:
         names = [c.strip() for c in args.companies.replace("，", ",").split(",") if c.strip()]
         if len(names) < 2:
             print('竞品追踪至少需要两家公司，用 --companies "A,B" 给出')
@@ -747,8 +788,12 @@ def main(argv=None) -> int:
     v.set_defaults(func=cmd_serve)
 
     sc = sub.add_parser("sched", help="管理定时任务（每天/每周，由 serve 进程触发）")
-    sc.add_argument("--company", default="", help="公司名；与 --companies 二选一")
+    sc.add_argument("--company", default="", help="公司名；与 --companies / --template 二选一")
     sc.add_argument("--companies", default="", help="竞品追踪公司列表，逗号分隔，至少两家")
+    sc.add_argument("--template", default="", help="研究模板：company_brief / policy_match / competitor_leads")
+    sc.add_argument("--keyword", default="", help="研究模板参数：关键词（policy_match）")
+    sc.add_argument("--products", default="", help="研究模板参数：产品/品类词（competitor_leads）")
+    sc.add_argument("--region", default="", help="研究模板参数：区域限定（可选）")
     sc.add_argument("--daily", action="store_true", help="每天执行（默认）")
     sc.add_argument("--weekly", type=int, default=0, help="每周执行，1=周一 … 7=周日")
     sc.add_argument("--time", default="09:00", help="执行时间 HH:MM，默认 09:00")

@@ -145,6 +145,7 @@ CREATE TABLE IF NOT EXISTS research_tasks (
   params TEXT,
   steps TEXT,
   result TEXT,
+  source TEXT,
   error TEXT,
   created_at TEXT,
   finished_at TEXT

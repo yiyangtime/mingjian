@@ -15,7 +15,7 @@ from pathlib import Path
 from ..config import CFG, OUT_DIR
 from ..core.log import get as _get_logger
 from ..infra import store
-from . import compare, pipeline
+from . import compare, pipeline, research
 
 LOG = _get_logger("jobs")
 
@@ -247,8 +247,19 @@ def _enqueue_compare(names: list[str], cfg, self_key: str = "", trigger: str = "
 
 
 def _start_scheduled(s: dict) -> str:
-    """调度线程的回调：把定时任务转成一次普通运行，复用同一套 worker。"""
+    """调度线程的回调：把定时任务转成一次普通运行，复用同一套 worker。
+
+    研究任务不走 runs 表：定时创建时标 source=schedule，完成后可自动推送。
+    """
     params = s.get("params") or {}
+    if s.get("kind") == "research":
+        task = research.start(str(params.get("template") or ""),
+                              params.get("args") or {}, source="schedule")
+        store.add_audit("", task["id"], "research_start", task["template"],
+                        reason=f"定时任务：{s.get('name')}｜{len(task['steps'])} 步",
+                        actor="Scheduler")
+        store.mark_schedule_run(s["id"], task["id"])
+        return task["id"]
     cfg = _cfg_from_params(params)
     if s.get("kind") == "compare":
         names = [str(c).strip() for c in (params.get("companies") or []) if str(c).strip()]

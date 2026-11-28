@@ -2,8 +2,9 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Body, HTTPException
+from fastapi.responses import Response
 
-from ...infra import store
+from ...infra import push, store
 from ...runtime import research
 from ...services import memory, skills
 
@@ -101,6 +102,42 @@ def resume_task(tid: str):
                     reason=f"{task['title']}｜已完成 {done}/{len(task['steps'])} 步后续跑",
                     actor="业务用户")
     return {"ok": True, "task": task}
+
+
+@router.get("/api/research-assistant/tasks/{tid}/export")
+def export_task(tid: str):
+    """成稿导出：Markdown 下载，文件名用任务号（中文标题在首行）。"""
+    task = research.get(tid)
+    if not task:
+        raise HTTPException(404, "研究任务不存在")
+    if task["status"] != "done" or not task.get("result"):
+        raise HTTPException(400, "任务尚未完成，没有可导出的成稿")
+    fname = f"research_{task['id']}.md"
+    return Response(
+        research.export_md(task).encode("utf-8"),
+        media_type="text/markdown; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{fname}"'},
+    )
+
+
+@router.post("/api/research-assistant/tasks/{tid}/push")
+def push_task(tid: str, data: dict | None = Body(default=None)):
+    """把研究成稿摘要推到所有启用渠道；只推已完成的任务。"""
+    data = data or {}
+    actor = str(data.get("actor") or "").strip() or "业务用户"
+    task = research.get(tid)
+    if not task:
+        raise HTTPException(404, "研究任务不存在")
+    if task["status"] != "done" or not task.get("result"):
+        raise HTTPException(400, "只有已完成的成稿可以推送")
+    title, text = research.digest(task, push.base_url())
+    results = push.send_all(title, text)
+    if not results:
+        raise HTTPException(400, "没有启用中的推送渠道，请先到接入中心配置")
+    ok = sum(1 for r in results if r.get("ok"))
+    store.add_audit("", task["id"], "research_push", task["template"],
+                    reason=f"手动推送成稿 {ok}/{len(results)}", actor=actor)
+    return {"ok": ok > 0, "title": title, "results": results}
 
 
 @router.post("/api/research-assistant/memory")

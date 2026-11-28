@@ -112,10 +112,18 @@ web/                         前端工程
 选择模板（公司速览 / 政策匹配 / 竞品线索）+ 参数
   → runtime/research.py 逐步执行：技能调用（参数校验、副作用声明不变）→ 汇总成稿
   → 每步输入、输出摘要与用时写入 research_tasks.steps
+  → 完成：成稿落盘 output/研究任务_<任务号>.md，可导出 Markdown、手动推送摘要
 ```
 
 取消在步骤边界生效；续跑保留已完成步骤，只补未完成或失败的。模型不参与选工具与规划，
 新建、取消、续跑均落审计。
+
+研究任务可设为每天 / 每周定时执行：`schedules` 的 `kind=research` 存 `{template, args}`，
+与页面创建同一套校验入口（`research.normalize`），调度线程触发时以 `source=schedule`
+启动新任务。定时任务完成后，若接入中心开启了自动推送且有启用渠道，摘要推送到所有渠道
+并写审计（`research_push`，actor=Agent）；页面手动创建的任务不主动推送。导出与手动推送
+只对已完成任务开放（`GET /api/research-assistant/tasks/<id>/export`、
+`POST /api/research-assistant/tasks/<id>/push`）。
 
 ### 公司搜索链路
 
@@ -147,8 +155,8 @@ web/                         前端工程
 | `audit` | 只追加的操作留痕 | 不覆盖原值 |
 | `run_events` | 步骤与日志事件 | 同运行内 `seq` 单调递增 |
 | `checkpoints` | 第 1–4 步检查点 | 主键 `(run_id, step)` |
-| `schedules` | 定时任务 | 由 serve 进程的调度线程触发 |
-| `research_tasks` | 研究任务与逐步留痕 | 模板固定；步骤输出 JSON，支持取消与续跑 |
+| `schedules` | 定时任务（企业洞察 / 竞品追踪 / 研究任务） | 由 serve 进程的调度线程触发；`kind=research` 存模板与参数 |
+| `research_tasks` | 研究任务与逐步留痕 | 模板固定；步骤输出 JSON，支持取消与续跑；`source=schedule` 标记定时来源 |
 | `memory` | 跨运行记忆（摘要 + 引用） | 只存摘要，不替代 `facts` |
 | `settings` | 运行期配置（模型接入、工商数据源） | 键唯一，值为 JSON 原文 |
 

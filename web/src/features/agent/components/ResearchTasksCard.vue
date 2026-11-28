@@ -4,6 +4,7 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { api } from '../../../shared/api'
 import { confirmAsk } from '../../../shared/composables/confirm'
 import { toast } from '../../../shared/composables/toast'
+import AppModal from '../../../shared/components/AppModal.vue'
 
 interface FieldSpec {
   type: string
@@ -48,6 +49,7 @@ interface Task {
   params: Record<string, unknown>
   steps: Step[]
   result: { sections?: Section[]; generated_at?: string } | null
+  source?: string
   error: string
   created_at: string
   finished_at: string | null
@@ -58,6 +60,7 @@ interface TaskBrief {
   template: string
   title: string
   status: string
+  source?: string
   created_at: string
   finished_at: string | null
   error: string
@@ -76,6 +79,9 @@ const expanded = reactive<Record<string, boolean>>({})
 const loaded = ref(false)
 const starting = ref(false)
 const acting = ref(false)
+const schedOpen = ref(false)
+const schedSaving = ref(false)
+const schedForm = reactive({ freq: 'daily', weekday: 1, time: '09:00' })
 
 const cur = computed(() => templates.value.find((t) => t.id === form.template) || null)
 const fields = computed(() => Object.entries(cur.value?.params || {}))
@@ -160,12 +166,7 @@ async function openTask(id: string): Promise<void> {
 
 async function start(): Promise<void> {
   if (!cur.value) return
-  const params: Record<string, unknown> = {}
-  for (const [name, spec] of fields.value) {
-    const v = form[name]
-    if (v === '' || v === undefined || v === null) continue
-    params[name] = spec.type === 'number' ? Number(v) : String(v).trim()
-  }
+  const params = collectParams()
   starting.value = true
   try {
     const d = await api.post<{ task: Task }>('/api/research-assistant/tasks',
@@ -179,6 +180,68 @@ async function start(): Promise<void> {
     toast('启动失败：' + (e as Error).message)
   } finally {
     starting.value = false
+  }
+}
+
+function collectParams(): Record<string, unknown> {
+  const params: Record<string, unknown> = {}
+  for (const [name, spec] of fields.value) {
+    const v = form[name]
+    if (v === '' || v === undefined || v === null) continue
+    params[name] = spec.type === 'number' ? Number(v) : String(v).trim()
+  }
+  return params
+}
+
+async function saveSchedule(): Promise<void> {
+  if (!cur.value) return
+  const spec: Record<string, unknown> = { freq: schedForm.freq, time: schedForm.time || '09:00' }
+  if (schedForm.freq === 'weekly') spec.weekday = Number(schedForm.weekday) || 1
+  schedSaving.value = true
+  try {
+    const d = await api.post<{ schedule: { describe?: string; next_run_at?: string } }>(
+      '/api/governance/schedules', {
+        kind: 'research',
+        params: { template: cur.value.id, args: collectParams() },
+        spec,
+        enabled: true,
+      })
+    toast(`已保存定时：${d.schedule?.describe || ''}，下次 ${d.schedule?.next_run_at || '—'}`)
+    schedOpen.value = false
+  } catch (e) {
+    toast('保存定时失败：' + (e as Error).message)
+  } finally {
+    schedSaving.value = false
+  }
+}
+
+async function exportMd(): Promise<void> {
+  if (!active.value) return
+  try {
+    const got = await api.download(
+      `/api/research-assistant/tasks/${active.value.id}/export`,
+      `研究任务_${active.value.id}.md`)
+    toast(`已下载 ${got}`)
+  } catch (e) {
+    toast('导出失败：' + (e as Error).message)
+  }
+}
+
+async function pushNow(): Promise<void> {
+  if (!active.value) return
+  acting.value = true
+  try {
+    const d = await api.post<{ results: { name: string; ok: boolean }[] }>(
+      `/api/research-assistant/tasks/${active.value.id}/push`, {})
+    const ok = d.results.filter((r) => r.ok).length
+    const bad = d.results.filter((r) => !r.ok).map((r) => r.name)
+    toast(bad.length
+      ? `已推送 ${ok}/${d.results.length}，失败：${bad.join('、')}`
+      : `已推送 ${ok}/${d.results.length} 个渠道`)
+  } catch (e) {
+    toast('推送失败：' + (e as Error).message)
+  } finally {
+    acting.value = false
   }
 }
 
@@ -269,6 +332,7 @@ onUnmounted(clearTimer)
       <button class="btn btn-primary" :disabled="starting || !cur" @click="start">
         <span v-if="starting" class="spin"></span>开始研究
       </button>
+      <button class="btn btn-ghost" :disabled="!cur" @click="schedOpen = true">设为定时</button>
     </div>
     <div v-if="cur" class="flow">{{ cur.desc }} · {{ cur.flow }}</div>
 
@@ -282,6 +346,7 @@ onUnmounted(clearTimer)
         >
           <span class="st" :class="t.status">{{ statusText[t.status] || t.status }}</span>
           <span class="tt">{{ t.title }}</span>
+          <span v-if="t.source === 'schedule'" class="src">定时</span>
           <span class="tm">{{ brief(t) }}</span>
         </button>
       </div>
@@ -299,6 +364,8 @@ onUnmounted(clearTimer)
             v-if="['cancelled', 'failed'].includes(active.status)"
             class="btn btn-ghost btn-sm" :disabled="acting" @click="resume"
           >续跑</button>
+          <button v-if="active.status === 'done'" class="btn btn-ghost btn-sm" @click="exportMd">导出</button>
+          <button v-if="active.status === 'done'" class="btn btn-ghost btn-sm" :disabled="acting" @click="pushNow">推送</button>
           <button class="btn btn-ghost btn-sm" @click="active = null">收起</button>
         </div>
       </div>
@@ -341,6 +408,27 @@ onUnmounted(clearTimer)
         <div v-if="active.result.generated_at" class="rmeta">成稿于 {{ active.result.generated_at }}</div>
       </div>
     </div>
+
+    <AppModal :open="schedOpen" title="设为定时研究" width="420px" @close="schedOpen = false">
+      <div class="sform">
+        <label>频率
+          <select v-model="schedForm.freq">
+            <option value="daily">每天</option>
+            <option value="weekly">每周</option>
+          </select>
+        </label>
+        <label v-if="schedForm.freq === 'weekly'">星期
+          <select v-model="schedForm.weekday">
+            <option v-for="(n, i) in ['一', '二', '三', '四', '五', '六', '日']" :key="i" :value="i + 1">周{{ n }}</option>
+          </select>
+        </label>
+        <label>时间<input v-model="schedForm.time" type="time"></label>
+      </div>
+      <template #footer>
+        <button class="btn btn-primary" :disabled="schedSaving" @click="saveSchedule">{{ schedSaving ? '保存中…' : '创建定时' }}</button>
+        <button class="btn btn-ghost" @click="schedOpen = false">取消</button>
+      </template>
+    </AppModal>
   </section>
 </template>
 
@@ -369,6 +457,7 @@ onUnmounted(clearTimer)
 .trow:hover, .trow.on { background: #F7F9FC; }
 .tt { font-size: 13px; color: var(--ink); }
 .tm { margin-left: auto; font-size: 11px; color: var(--mute); }
+.src { flex: none; font-size: 10.5px; padding: 2px 8px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); }
 
 .st { flex: none; font-size: 10.5px; padding: 2px 8px; border-radius: 10px; background: #F1F3F6; color: var(--sub); }
 .st.running, .st.queued { background: var(--accent-soft); color: var(--accent); }
@@ -417,6 +506,10 @@ pre {
 .rmeta { font-size: 11px; color: var(--mute); }
 
 .empty { padding: 26px 18px; font-size: 12.5px; color: var(--mute); }
+
+.sform { display: flex; gap: 14px; flex-wrap: wrap; }
+.sform label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--sub); }
+.sform select, .sform input { width: 120px; }
 
 @media (max-width: 900px) {
   .rawgrid { grid-template-columns: 1fr; }

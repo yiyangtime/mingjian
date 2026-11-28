@@ -7,15 +7,15 @@ import time
 from fastapi import APIRouter, Body, HTTPException
 
 from ...infra import scheduler, store
-from ...runtime import jobs
+from ...runtime import jobs, research
 
 router = APIRouter(tags=["运行治理"])
 
 
 def _save_schedule_body(data: dict) -> dict:
     kind = str(data.get("kind") or "run").strip()
-    if kind not in ("run", "compare"):
-        raise ValueError("kind 只支持 run / compare")
+    if kind not in ("run", "compare", "research"):
+        raise ValueError("kind 只支持 run / compare / research")
     params = data.get("params") or {}
     if isinstance(params, str):
         try:
@@ -38,6 +38,16 @@ def _save_schedule_body(data: dict) -> dict:
             raise ValueError("竞品追踪至少需要两家公司")
         params = {**params, "companies": names[:6]}
         default_name = " · ".join(names[:3]) + (" 等" if len(names) > 3 else "") + " 竞品追踪报告"
+    elif kind == "research":
+        # 模板与参数走研究任务同一套校验，定时定义不会绕过白名单
+        template = str(params.get("template") or "").strip()
+        args = params.get("args") or {}
+        if not isinstance(args, dict):
+            raise ValueError("research 的 args 必须是对象")
+        tpl, norm = research.normalize(template, args)
+        params = {"template": template, "args": norm}
+        probe = norm.get("company") or norm.get("keyword") or norm.get("products") or ""
+        default_name = tpl["title"] + (f" · {probe}" if probe else "")
     else:
         company = str(params.get("company") or "").strip()
         if not company:

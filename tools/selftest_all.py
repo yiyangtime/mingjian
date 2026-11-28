@@ -10,7 +10,7 @@
   政策取数      —— 行业词优先级、省份识别、政策标题判定、相关度打分、批次落库与回填
   竞品矩阵      —— 维度×公司对齐，空维度不占行
   技能与记忆    —— 注册表拦截、参数校验、记忆去重/召回/删除、上下文预算截断
-  研究任务      —— 模板参数校验、多步执行与成稿、取消与续跑、列表摘要
+  研究任务      —— 模板参数校验、多步执行与成稿、取消与续跑、列表摘要、定时创建、导出与自动推送
   调度与落库    —— 每天/每周下次触发时间、事件 seq、检查点、定时任务读写、审计分页总数
   离线优化      —— 候选校验、基线对照、门禁拒绝、草案抽取、待标注采集、上线与回滚
 
@@ -226,6 +226,8 @@ def _research_tasks():
     store.DB_PATH = tmpdir / "t.db"
     store.DB_URL = ""
     store._local.conn = None
+    old_out = research.OUT_DIR
+    research.OUT_DIR = tmpdir          # 成稿落盘写到临时目录，不留残留
     old_run = skills.run
     calls: list[str] = []
 
@@ -305,6 +307,117 @@ def _research_tasks():
         assert len(rows) == 2 and "steps" not in rows[0], rows
     finally:
         skills.run = old_run
+        research.OUT_DIR = old_out
+        if getattr(store._local, "conn", None) is not None:
+            store._local.conn.close()
+        store._local.conn = old_conn
+        store.DB_PATH = old_path
+        store.DB_URL = old_url
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+@case("研究任务定时：调度创建、成稿导出与自动推送")
+def _research_scheduled():
+    import shutil
+    import tempfile
+    import time
+
+    from mingjian.api.routes import agents as agents_routes
+    from mingjian.api.routes import schedules as schedule_routes
+    from mingjian.runtime import jobs
+
+    tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_research_sched_"))
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    store.DB_PATH = tmpdir / "t.db"
+    store.DB_URL = ""
+    store._local.conn = None
+    old_run, old_auto, old_send = skills.run, push.auto_enabled, push.send_all
+    old_out = research.OUT_DIR
+    research.OUT_DIR = tmpdir          # 成稿落盘写到临时目录，不留残留
+    sent: list[tuple[str, str]] = []
+
+    def fake(name, args=None):
+        data = {
+            "entity.resolve": {"found": False, "entity": {}},
+            "metric.query": {"ok": False, "error": "缺少财务报表"},
+            "news.collect": {"count": 1, "items": [{
+                "title": "示例新闻", "url": "https://example.com/n",
+                "source": "测试", "published_at": "2026-11-01"}]},
+            "memory.recall": {"count": 0, "items": []},
+        }[name]
+        return {"ok": True, "skill": name, "side_effect": "none", "elapsed_ms": 1, "data": data}
+
+    def wait(tid, timeout=8):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            t = research.get(tid)
+            if t and t["status"] in ("done", "failed", "cancelled"):
+                return t
+            time.sleep(0.03)
+        raise AssertionError("研究任务超时未结束")
+
+    try:
+        store.init()
+        # 定时定义：模板与参数走研究任务同一套校验，不绕过白名单
+        s = schedule_routes._save_schedule_body({
+            "kind": "research",
+            "params": {"template": "company_brief", "args": {"company": "示例公司"}},
+            "spec": {"freq": "daily", "time": "09:00"},
+        })
+        assert s["kind"] == "research" and s["name"].startswith("公司速览"), s
+        for bad in ({"template": "nope", "args": {}},
+                    {"template": "company_brief", "args": {}},
+                    {"template": "company_brief", "args": "不是对象"}):
+            try:
+                schedule_routes._save_schedule_body({
+                    "kind": "research", "params": bad,
+                    "spec": {"freq": "daily", "time": "09:00"}})
+                assert False, f"无效定时定义未被拒绝：{bad}"
+            except ValueError:
+                pass
+
+        skills.run = fake
+        push.auto_enabled = lambda: False
+        push.send_all = lambda title, text: sent.append((title, text)) or []
+        t = wait(jobs._start_scheduled(store.get_schedule(s["id"])))
+        assert t["source"] == "schedule" and t["status"] == "done", t
+        assert not sent, "未开启自动推送时不应发送"
+        assert store.get_schedule(s["id"])["last_run_id"] == t["id"]
+        rows = research.listing(10)
+        assert rows and rows[0]["source"] == "schedule", rows
+
+        # 导出：Markdown 带标题、板块与任务号；路由返回附件
+        md = research.export_md(t)
+        assert md.startswith("# 公司速览") and "任务编号" in md and "近期资讯" in md, md[:120]
+        resp = agents_routes.export_task(t["id"])
+        assert resp.status_code == 200 and b"\xe8\xbf\x91\xe6\x9c\x9f\xe8\xb5\x84\xe8\xae\xaf" in resp.body
+        try:
+            agents_routes.export_task("RT-NOT-EXIST")
+            assert False, "未知任务导出应报 404"
+        except Exception as e:
+            assert getattr(e, "status_code", 0) == 404, e
+
+        # 定时完成自动推送：只对 source=schedule 生效，审计留痕
+        push.auto_enabled = lambda: True
+        push.send_all = lambda title, text: (sent.append((title, text))
+                                            or [{"name": "测试", "ok": True}])
+        research._after_done(t)
+        assert sent and "【明鉴】" in sent[-1][0], sent
+        acts = [a["action"] for a in store.audit_page(limit=20)[0]]
+        assert "research_push" in acts, acts
+
+        # 手动推送端点：有渠道返回逐渠道结果，无渠道 400
+        pushed = agents_routes.push_task(t["id"], {})
+        assert pushed["ok"] is True and pushed["results"], pushed
+        push.send_all = lambda title, text: []
+        try:
+            agents_routes.push_task(t["id"], {})
+            assert False, "没有渠道时手动推送应报 400"
+        except Exception as e:
+            assert getattr(e, "status_code", 0) == 400, e
+    finally:
+        skills.run, push.auto_enabled, push.send_all = old_run, old_auto, old_send
+        research.OUT_DIR = old_out
         if getattr(store._local, "conn", None) is not None:
             store._local.conn.close()
         store._local.conn = old_conn

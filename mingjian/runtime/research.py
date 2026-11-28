@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 
+from ..config import OUT_DIR
 from ..core.log import get as _get_logger
 from ..infra import store
 from ..services import metrics, skills
@@ -23,6 +24,7 @@ STATUS_TEXT = {"queued": "排队中", "running": "运行中", "done": "已完成
                "failed": "失败", "cancelled": "已取消"}
 
 _MAX_STEP_DATA = 24000       # 单步输出落库上限（字符），超出只留预览
+_PUSH_MAX = 1200             # 推送摘要上限，与报告摘要同一家机器人的长度尺度
 _TERMINAL = ("done", "failed", "cancelled")
 
 _ACTIVE: dict[str, threading.Event] = {}
@@ -299,6 +301,95 @@ def templates() -> list[dict]:
              "params": v["params"]} for k, v in _TEMPLATES.items()]
 
 
+def normalize(template: str, params: dict | None = None) -> tuple[dict, dict]:
+    """校验模板与参数，返回（模板定义，规范化参数）；页面与定时任务共用同一入口。"""
+    spec = _TEMPLATES.get((template or "").strip())
+    if not spec:
+        raise ValueError(f"未知研究模板：{template}")
+    return spec, _validate(spec["params"], params or {})
+
+
+# ---------------------------------------------------------------- 导出与推送
+
+def export_md(task: dict) -> str:
+    """成稿导出为 Markdown：板块与页面同序，链接保留在括号里便于纯文本阅读。"""
+    res = task.get("result") or {}
+    title = res.get("title") or task.get("title") or "研究任务"
+    lines = [f"# {title}", "",
+             f"任务编号 {task.get('id')} · 模板 {task.get('template')} · "
+             f"状态 {STATUS_TEXT.get(task.get('status'), task.get('status'))} · "
+             f"成稿于 {res.get('generated_at') or task.get('finished_at') or '—'}", ""]
+    for sec in res.get("sections") or []:
+        lines += [f"## {sec.get('title') or '—'}", ""]
+        for it in sec.get("items") or []:
+            text = str(it.get("text") or "").strip()
+            if not text:
+                continue
+            url = it.get("url") or ""
+            lines.append(f"- {text}" + (f"（{url}）" if url else ""))
+        lines.append("")
+    if task.get("error"):
+        lines += [f"> 失败原因：{task['error']}", ""]
+    lines += ["---", "",
+              f"*本成稿由明鉴研究助理按固定模板生成。任务编号 {task.get('id')}，"
+              "每步输入输出可在研究助理页回看。*"]
+    return "\n".join(lines)
+
+
+def digest(task: dict, base_url: str = "") -> tuple[str, str]:
+    """推送摘要：标题 + 纯文本，只带各板块前两条与缺口计数，正文以成稿为准。"""
+    res = task.get("result") or {}
+    lines = [f"{task.get('title') or '研究任务'}（{task.get('id')}）", ""]
+    gaps = 0
+    for sec in res.get("sections") or []:
+        items = [str(it.get("text") or "").strip() for it in sec.get("items") or []]
+        items = [x for x in items if x]
+        if not items:
+            continue
+        if sec.get("title") == "数据缺口":
+            gaps = len(items)
+            continue
+        lines.append(f"{sec.get('title')}：")
+        lines += [f"· {x}" for x in items[:2]]
+        lines.append("")
+    if gaps:
+        lines.append(f"数据缺口 {gaps} 项，详见成稿。")
+    if base_url:
+        lines.append(f"详情：{base_url.rstrip('/')}/research-assistant")
+    text = "\n".join(lines)
+    if len(text) > _PUSH_MAX:
+        text = text[:_PUSH_MAX - 10] + "\n…（已截断）"
+    return f"【明鉴】{(task.get('title') or '研究任务')[:40]}", text
+
+
+def _after_done(task: dict) -> None:
+    """完成后的产物：成稿落盘；定时任务在自动推送开启时推给所有启用渠道。
+
+    推送失败只记日志，不能把已完成的任务拖成失败。
+    """
+    if task.get("status") != "done" or not task.get("result"):
+        return
+    try:
+        path = OUT_DIR / f"研究任务_{task['id']}.md"
+        path.write_text(export_md(task), encoding="utf-8")
+    except Exception as e:  # noqa: BLE001 —— 落盘失败不影响任务完成
+        LOG.warning("研究成稿落盘失败 %s：%s", task.get("id"), e)
+    if task.get("source") != "schedule":
+        return
+    try:
+        from ..infra import push
+        if not push.auto_enabled():
+            return
+        title, text = digest(task, push.base_url())
+        results = push.send_all(title, text)
+        ok = sum(1 for r in results if r.get("ok"))
+        store.add_audit("", task["id"], "research_push", task.get("template") or "",
+                        reason=f"定时研究自动推送 {ok}/{len(results)}", actor="Agent")
+        LOG.info("研究成稿推送 %s：%d/%d 个渠道", task["id"], ok, len(results))
+    except Exception as e:  # noqa: BLE001 —— 渠道错误不改变任务状态
+        LOG.warning("研究成稿推送失败 %s：%s", task.get("id"), e)
+
+
 # ---------------------------------------------------------------- 执行
 
 def _title(spec: dict, params: dict) -> str:
@@ -349,12 +440,9 @@ def _summarize(skill: str, data: dict) -> str:
     return "完成"
 
 
-def start(template: str, params: dict | None = None) -> dict:
-    """校验模板与参数，落一条件务并异步启动。"""
-    spec = _TEMPLATES.get((template or "").strip())
-    if not spec:
-        raise ValueError(f"未知研究模板：{template}")
-    argv = _validate(spec["params"], params or {})
+def start(template: str, params: dict | None = None, source: str = "") -> dict:
+    """校验模板与参数，落一条件务并异步启动。source=schedule 表示定时创建。"""
+    spec, argv = normalize(template, params)
     steps = spec["build"](argv)
     steps.append({"key": "compose", "title": "汇总成稿", "skill": "compose", "args": {}})
     for s in steps:
@@ -363,7 +451,7 @@ def start(template: str, params: dict | None = None) -> dict:
     task = {
         "id": "RT" + time.strftime("%Y%m%d%H%M%S") + "-" + uuid.uuid4().hex[:4].upper(),
         "template": (template or "").strip(), "title": _title(spec, argv), "status": "queued",
-        "params": argv, "steps": steps, "result": None, "error": "",
+        "params": argv, "steps": steps, "result": None, "source": source or "", "error": "",
         "created_at": store.now(), "finished_at": None,
     }
     store.create_research_task(task)
@@ -493,6 +581,7 @@ def _run(tid: str, ev: threading.Event) -> None:
             if not ok:
                 task["error"] = "所有步骤均失败"
         store.save_research_task(task)
+        _after_done(task)
     except Exception as e:  # noqa: BLE001
         LOG.exception("研究任务异常 %s", tid)
         try:
