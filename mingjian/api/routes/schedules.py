@@ -121,6 +121,7 @@ def run_schedule(data: dict | None = Body(default=None)):
     s = store.get_schedule((data.get("id") or "").strip())
     if not s:
         raise HTTPException(404, "找不到该定时任务")
+    s["_manual"] = True           # 页面手动触发：最近运行方式记为 manual
     try:
         rid = jobs._start_scheduled(s)
     except Exception as e:  # noqa: BLE001

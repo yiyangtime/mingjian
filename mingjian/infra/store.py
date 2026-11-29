@@ -148,12 +148,13 @@ CREATE TABLE IF NOT EXISTS checkpoints (
 CREATE TABLE IF NOT EXISTS schedules (
   id TEXT PRIMARY KEY,
   name TEXT,
-  kind TEXT,                     -- run（企业洞察）/ compare（竞品追踪）
-  params TEXT,                   -- JSON：公司、回溯天数、抓取条数
+  kind TEXT,                     -- run（企业洞察）/ compare（竞品追踪）/ research（研究任务）
+  params TEXT,                   -- JSON：公司、回溯天数、抓取条数；研究任务存模板与参数
   spec TEXT,                     -- JSON：{freq: daily|weekly, weekday: 1-7, time: HH:MM}
   enabled INTEGER DEFAULT 1,
   last_run_at TEXT,
   last_run_id TEXT,
+  last_run_mode TEXT,            -- 最近一次运行：scheduled=按计划 / catchup=补跑 / manual=手动
   next_run_at TEXT,              -- 本地时间，格式 YYYY-MM-DD HH:MM:SS
   created_at TEXT,
   updated_at TEXT
@@ -257,6 +258,7 @@ _PATCH_COLUMNS = {
     "runs": (("judgments", "TEXT"),),
     "facts": (("conflict", "INTEGER DEFAULT 0"), ("conflict_note", "TEXT")),
     "research_tasks": (("source", "TEXT"),),
+    "schedules": (("last_run_mode", "TEXT"),),
 }
 
 
@@ -935,11 +937,12 @@ def set_schedule_next(schedule_id: str, next_run_at: str) -> None:
                   (next_run_at, now(), schedule_id))
 
 
-def mark_schedule_run(schedule_id: str, run_id: str) -> None:
+def mark_schedule_run(schedule_id: str, run_id: str, mode: str = "scheduled") -> None:
+    """记录最近一次运行；mode 区分按计划、补跑与手动触发，供页面标注。"""
     ts = now()
     with tx() as c:
-        c.execute("UPDATE schedules SET last_run_at=?, last_run_id=?, updated_at=? WHERE id=?",
-                  (ts, run_id, ts, schedule_id))
+        c.execute("UPDATE schedules SET last_run_at=?, last_run_id=?, last_run_mode=?, updated_at=? WHERE id=?",
+                  (ts, run_id, mode, ts, schedule_id))
 
 
 def due_schedules(now_text: str, limit: int = 10):

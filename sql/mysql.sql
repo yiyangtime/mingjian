@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS `schedules` (
   `enabled` INT DEFAULT 1,
   `last_run_at` VARCHAR(255),
   `last_run_id` VARCHAR(255),
+  `last_run_mode` VARCHAR(255),
   `next_run_at` VARCHAR(255),
   `created_at` VARCHAR(255),
   `updated_at` VARCHAR(255),

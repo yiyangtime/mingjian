@@ -351,7 +351,7 @@ def cmd_sched(args) -> int:
                 time.sleep(0.1)
             if md.exists():
                 print(f"成稿：{md}")
-            store.mark_schedule_run(s["id"], task["id"])
+            store.mark_schedule_run(s["id"], task["id"], "manual")
             return 0 if task["status"] == "done" else 1
         if s.get("kind") == "compare":
             from .runtime import compare
@@ -370,7 +370,7 @@ def cmd_sched(args) -> int:
                 return 1
             res = pipeline.run(company, cfg=cfg, on_event=_mk_event_printer())
             print(f"报告：{OUT_DIR / (company + '_' + res['run_id'] + '.md')}")
-        store.mark_schedule_run(s["id"], res["run_id"])
+        store.mark_schedule_run(s["id"], res["run_id"], "manual")
         return 0
 
     if not args.company and not args.companies and not args.template:
@@ -381,9 +381,10 @@ def cmd_sched(args) -> int:
         print(f"{'编号':<22}{'名称':<24}{'规则':<14}{'下次运行':<21}{'状态':<6}最近运行")
         print("-" * 100)
         for s in rows:
+            tag = "（补跑）" if s.get("last_run_mode") == "catchup" else ""
             print(f"{s['id']:<22}{s['name'][:22]:<24}{scheduler.describe(s['spec']):<14}"
                   f"{s.get('next_run_at') or '-':<21}{'启用' if s.get('enabled') else '停用':<6}"
-                  f"{s.get('last_run_id') or '-'}")
+                  f"{s.get('last_run_id') or '-'}{tag}")
         return 0
 
     spec = {"freq": "weekly" if args.weekly else "daily", "time": args.time}

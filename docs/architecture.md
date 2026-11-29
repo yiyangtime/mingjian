@@ -125,6 +125,18 @@ web/                         前端工程
 只对已完成任务开放（`GET /api/research-assistant/tasks/<id>/export`、
 `POST /api/research-assistant/tasks/<id>/push`）。
 
+### 定时任务
+
+调度线程随 serve 进程启动，每 20 秒检查一次到期任务（`schedules.next_run_at <= now`）；
+触发前先把下次时间推进，避免某次执行异常导致同一时刻反复触发。服务停机错过的时点按宽限处理：
+
+- 宽限内（每天 6 小时 / 每周 24 小时）：只补跑最近一次，`last_run_mode` 记 `catchup`，
+  审计 `schedule_catchup`，治理页在最近运行旁标注「补跑」；
+- 超过宽限或时间无法解析：不补跑，直接把计划推进到下一次，审计 `schedule_missed`；
+- 页面「立即运行」记 `manual`，正常触发记 `scheduled`。
+
+`last_run_mode` 落在 `schedules` 表，旧库启动时自动补列。
+
 ### 公司搜索链路
 
 监测对象、竞品名单与档案补全共用 `/api/company/entity/search`，按以下顺序合并并去重：
@@ -155,7 +167,7 @@ web/                         前端工程
 | `audit` | 只追加的操作留痕 | 不覆盖原值 |
 | `run_events` | 步骤与日志事件 | 同运行内 `seq` 单调递增 |
 | `checkpoints` | 第 1–4 步检查点 | 主键 `(run_id, step)` |
-| `schedules` | 定时任务（企业洞察 / 竞品追踪 / 研究任务） | 由 serve 进程的调度线程触发；`kind=research` 存模板与参数 |
+| `schedules` | 定时任务（企业洞察 / 竞品追踪 / 研究任务） | 由 serve 进程的调度线程触发；`kind=research` 存模板与参数；`last_run_mode` 标注补跑 / 手动 |
 | `research_tasks` | 研究任务与逐步留痕 | 模板固定；步骤输出 JSON，支持取消与续跑；`source=schedule` 标记定时来源 |
 | `memory` | 跨运行记忆（摘要 + 引用） | 只存摘要，不替代 `facts` |
 | `settings` | 运行期配置（模型接入、工商数据源） | 键唯一，值为 JSON 原文 |

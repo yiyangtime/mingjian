@@ -196,6 +196,7 @@ export interface Schedule {
   next_run_at?: string
   last_run_id?: string
   last_run_at?: string
+  last_run_mode?: string
   describe?: string
 }
 

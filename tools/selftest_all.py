@@ -11,7 +11,7 @@
   竞品矩阵      —— 维度×公司对齐，空维度不占行
   技能与记忆    —— 注册表拦截、参数校验、记忆去重/召回/删除、上下文预算截断
   研究任务      —— 模板参数校验、多步执行与成稿、取消与续跑、列表摘要、定时创建、导出与自动推送
-  调度与落库    —— 每天/每周下次触发时间、事件 seq、检查点、定时任务读写、审计分页总数
+  调度与落库    —— 每天/每周下次触发时间、错过补跑宽限、事件 seq、检查点、定时任务读写、审计分页总数
   离线优化      —— 候选校验、基线对照、门禁拒绝、草案抽取、待标注采集、上线与回滚
 
 纯函数为主，不依赖网络；联网链路由 API 冒烟另行验证。
@@ -418,6 +418,98 @@ def _research_scheduled():
     finally:
         skills.run, push.auto_enabled, push.send_all = old_run, old_auto, old_send
         research.OUT_DIR = old_out
+        if getattr(store._local, "conn", None) is not None:
+            store._local.conn.close()
+        store._local.conn = old_conn
+        store.DB_PATH = old_path
+        store.DB_URL = old_url
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+@case("定时补跑：宽限内只补最近一次，超限跳过并恢复计划")
+def _schedule_catchup():
+    import shutil
+    import tempfile
+    from datetime import datetime, timedelta
+
+    from mingjian.runtime import jobs
+
+    tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_catchup_"))
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    store.DB_PATH = tmpdir / "t.db"
+    store.DB_URL = ""
+    store._local.conn = None
+    old_start = research.start
+
+    def past(hours: float) -> str:
+        return (datetime.now() - timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S")
+
+    def make(sid: str, freq: str, late_hours: float, kind: str = "run") -> None:
+        spec = {"freq": freq, "time": "09:00"}
+        if freq == "weekly":
+            spec["weekday"] = 5
+        store.upsert_schedule({
+            "id": sid, "name": f"任务 {sid}", "kind": kind,
+            "params": {"company": "某某科技"}, "spec": spec,
+            "enabled": True, "next_run_at": past(late_hours),
+        })
+
+    try:
+        store.init()
+        # 宽限内：daily 错过 2 小时、weekly 错过 20 小时 → 各补跑一次
+        make("S-CATCH-1", "daily", 2)
+        make("S-CATCH-2", "weekly", 20)
+        # 超限：daily 错过 3 天、weekly 错过 2 天 → 跳过并恢复计划
+        make("S-MISS-1", "daily", 72)
+        make("S-MISS-2", "weekly", 48)
+        # 无法解析：日期字符串会被选出，但解析失败后直接跳过
+        store.upsert_schedule({"id": "S-BAD-1", "name": "坏时间", "kind": "run",
+                               "params": {"company": "某某科技"},
+                               "spec": {"freq": "daily", "time": "09:00"},
+                               "enabled": True, "next_run_at": "2026-11-28"})
+
+        seen: list[tuple[str, bool]] = []
+
+        def fake_handler(s: dict) -> str:
+            seen.append((s["id"], bool(s.get("_catchup"))))
+            rid = "R-" + s["id"]
+            store.mark_schedule_run(s["id"], rid, "catchup" if s.get("_catchup") else "scheduled")
+            return rid
+
+        assert scheduler.tick(fake_handler) == 2, "只补跑宽限内的两条"
+        assert dict(seen) == {"S-CATCH-1": True, "S-CATCH-2": True}, seen
+        now_text = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        for sid in ("S-CATCH-1", "S-CATCH-2"):
+            row = store.get_schedule(sid)
+            assert row["last_run_mode"] == "catchup", row
+            assert row["next_run_at"] > now_text, row
+        for sid in ("S-MISS-1", "S-MISS-2", "S-BAD-1"):
+            row = store.get_schedule(sid)
+            assert not row.get("last_run_id"), row
+            assert row["next_run_at"] > now_text, row
+        acts = [a["action"] for a in store.list_audit(limit=50)]
+        assert acts.count("schedule_catchup") == 2, acts
+        assert acts.count("schedule_missed") == 3, acts
+
+        # 正常触发（延迟 <60 秒）不带 _catchup
+        make("S-ON-1", "daily", 0)
+        seen.clear()
+        assert scheduler.tick(fake_handler) == 1
+        assert seen == [("S-ON-1", False)], seen
+        assert store.get_schedule("S-ON-1")["last_run_mode"] == "scheduled"
+
+        # jobs 回调：补跑标记写入原因与最近运行方式（研究任务分支不真正执行）
+        research.start = lambda t, a=None, source="": {
+            "id": "RT-CATCH-1", "template": t, "title": "示例", "steps": [1, 2]}
+        make("S-RES-1", "daily", 1, kind="research")
+        s = store.get_schedule("S-RES-1")
+        s["_catchup"] = True
+        assert jobs._start_scheduled(s) == "RT-CATCH-1"
+        assert store.get_schedule("S-RES-1")["last_run_mode"] == "catchup"
+        reason = store.list_audit(limit=20)[0]["reason"]
+        assert "补跑定时任务" in reason, reason
+    finally:
+        research.start = old_start
         if getattr(store._local, "conn", None) is not None:
             store._local.conn.close()
         store._local.conn = old_conn

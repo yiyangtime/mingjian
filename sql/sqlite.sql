@@ -130,6 +130,7 @@ CREATE TABLE IF NOT EXISTS schedules (
   enabled INTEGER DEFAULT 1,
   last_run_at TEXT,
   last_run_id TEXT,
+  last_run_mode TEXT,
   next_run_at TEXT,
   created_at TEXT,
   updated_at TEXT

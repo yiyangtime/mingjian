@@ -189,6 +189,7 @@ TABLES: tuple[Table, ...] = (
             Col("enabled", "int", default="1"),
             Col("last_run_at"),
             Col("last_run_id"),
+            Col("last_run_mode"),        # 最近一次运行：scheduled=按计划 / catchup=补跑 / manual=手动触发
             Col("next_run_at"),
             Col("created_at"),
             Col("updated_at"),

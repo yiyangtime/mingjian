@@ -250,15 +250,18 @@ def _start_scheduled(s: dict) -> str:
     """调度线程的回调：把定时任务转成一次普通运行，复用同一套 worker。
 
     研究任务不走 runs 表：定时创建时标 source=schedule，完成后可自动推送。
+    _catchup（补跑）与 _manual（手动触发）由调用方注入，写入最近运行方式与审计。
     """
     params = s.get("params") or {}
+    mode = "catchup" if s.get("_catchup") else ("manual" if s.get("_manual") else "scheduled")
+    prefix = {"catchup": "补跑定时任务", "manual": "手动触发定时", "scheduled": "定时任务"}[mode]
     if s.get("kind") == "research":
         task = research.start(str(params.get("template") or ""),
                               params.get("args") or {}, source="schedule")
         store.add_audit("", task["id"], "research_start", task["template"],
-                        reason=f"定时任务：{s.get('name')}｜{len(task['steps'])} 步",
+                        reason=f"{prefix}：{s.get('name')}｜{len(task['steps'])} 步",
                         actor="Scheduler")
-        store.mark_schedule_run(s["id"], task["id"])
+        store.mark_schedule_run(s["id"], task["id"], mode)
         return task["id"]
     cfg = _cfg_from_params(params)
     if s.get("kind") == "compare":
@@ -266,11 +269,11 @@ def _start_scheduled(s: dict) -> str:
         if len(names) < 2:
             raise ValueError("竞品追踪至少需要两家公司")
         rid = _enqueue_compare(names, cfg, params.get("self_key") or "",
-                               trigger=f"定时任务：{s.get('name')}")
+                               trigger=f"{prefix}：{s.get('name')}")
     else:
         company = str(params.get("company") or "").strip()
         if not company:
             raise ValueError("缺少公司名")
-        rid = _enqueue_run(company, cfg, trigger=f"定时任务：{s.get('name')}")
-    store.mark_schedule_run(s["id"], rid)
+        rid = _enqueue_run(company, cfg, trigger=f"{prefix}：{s.get('name')}")
+    store.mark_schedule_run(s["id"], rid, mode)
     return rid

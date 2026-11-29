@@ -81,6 +81,7 @@ onMounted(load)
           <div class="smeta">
             {{ s.describe || '—' }} · 下次 {{ s.enabled ? (s.next_run_at || '—') : '已停用' }}
             <template v-if="s.last_run_id"> · 最近 {{ s.last_run_id }}</template>
+            <span v-if="s.last_run_mode === 'catchup'" class="catchup">补跑</span>
           </div>
         </div>
         <div class="sacts" :aria-busy="acting === s.id">
@@ -106,6 +107,7 @@ onMounted(load)
 .kind { font-size: 10.5px; padding: 2px 8px; border-radius: 10px; background: var(--accent-soft); color: var(--accent); }
 .st { font-size: 10.5px; padding: 2px 8px; border-radius: 10px; background: #E8F5EC; color: #1B7A3D; }
 .st.off { background: #F1F3F6; color: var(--mute); }
+.catchup { margin-left: 4px; font-size: 10px; padding: 1px 6px; border-radius: 8px; background: #FFF4E5; color: #A85B00; }
 .smeta { font-size: 11px; color: var(--mute); line-height: 1.7; word-break: break-word; }
 .sacts { flex: none; display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .empty { padding: 26px 4px; font-size: 12.5px; color: var(--mute); }

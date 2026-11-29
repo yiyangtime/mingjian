@@ -7,7 +7,8 @@
   · 不做任意 cron 表达式。业务要的是「每周五 16:00 出周报」，不是给运维配作业；
   · 调度线程只在 serve 进程里跑（CLI 的 sched 命令只管理定义，不常驻）；
   · 触发前先把 next_run_at 推进到下一次，避免某次执行异常导致同一时刻反复触发；
-  · 服务停机期间错过的时点不补跑——补跑一批过期任务比漏跑更危险。
+  · 服务停机期间错过的时点：宽限内（每天 6 小时 / 每周 24 小时）只补跑最近一次并标注，
+    超过宽限的跳过、恢复按计划执行——补跑一批过期任务比漏跑更危险。
 """
 from __future__ import annotations
 
@@ -21,6 +22,29 @@ from . import store
 LOG = _get_logger("scheduler")
 
 WEEKDAY_CN = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+
+# 停机错过的补跑宽限（秒）：每天 6 小时 / 每周 24 小时；延迟超过宽限不补。
+CATCHUP_GRACE = {"daily": 6 * 3600, "weekly": 24 * 3600}
+# 正常调度的抖动上限：tick 间隔 20 秒，超过 60 秒的延迟视为补跑。
+ON_TIME_SECONDS = 60
+
+
+def _late_seconds(now: datetime, next_run_at: str) -> float | None:
+    """next_run_at 距现在的秒数；无法解析时返回 None。"""
+    try:
+        due = datetime.strptime(str(next_run_at or "").strip(), "%Y-%m-%d %H:%M:%S")
+    except Exception:
+        return None
+    return (now - due).total_seconds()
+
+
+def _fmt_seconds(sec: float) -> str:
+    sec = max(0, int(sec))
+    if sec >= 86400:
+        return f"{sec // 86400} 天"
+    if sec >= 3600:
+        return f"{sec / 3600:.1f} 小时"
+    return f"{max(1, sec // 60)} 分钟"
 
 
 def _parse_time(value: str) -> tuple[int, int]:
@@ -82,11 +106,14 @@ def describe(spec: dict) -> str:
 
 
 def tick(handler) -> int:
-    """检查并触发到期任务，返回本次触发条数。
+    """检查并触发到期任务，返回本次触发条数（含补跑，不含跳过）。
 
     handler(schedule) 由调用方提供，负责真正入队；返回 run_id。
+    停机错过的时点按宽限处理：延迟在宽限内只补跑最近一次（handler 收到 _catchup=True），
+    超过宽限不补，直接把计划推进到下一次。
     """
-    now_text = time.strftime("%Y-%m-%d %H:%M:%S")
+    now = datetime.now()
+    now_text = now.strftime("%Y-%m-%d %H:%M:%S")
     try:
         due = store.due_schedules(now_text)
     except Exception as e:  # 数据库暂时不可用不应让调度线程退出
@@ -95,14 +122,33 @@ def tick(handler) -> int:
 
     fired = 0
     for s in due:
+        sid, name = s.get("id"), s.get("name")
+        late = _late_seconds(now, s.get("next_run_at"))
+        freq = str((s.get("spec") or {}).get("freq") or "")
+        grace = CATCHUP_GRACE.get(freq, CATCHUP_GRACE["daily"])
         try:
             # 先推进，再执行：即使 handler 抛错，也不会在同一分钟反复重试
-            store.set_schedule_next(s["id"], next_run_text(s.get("spec") or {}))
-            run_id = handler(s)
-            LOG.info("定时任务已触发 %s（%s）-> %s", s.get("id"), s.get("name"), run_id)
+            store.set_schedule_next(sid, next_run_text(s.get("spec") or {}))
+            if late is None or late > grace:
+                why = ("下次运行时间无法解析，已跳过并恢复计划" if late is None
+                       else f"错过 {_fmt_seconds(late)}，超过宽限 {_fmt_seconds(grace)}，跳过补跑")
+                store.add_audit("", "", "schedule_missed", sid,
+                                reason=f"{why}｜{name}", actor="Scheduler")
+                LOG.info("定时任务跳过 %s（%s）：%s", sid, name, why)
+                continue
+            catchup = late > ON_TIME_SECONDS
+            run_id = handler(dict(s, _catchup=True) if catchup else s)
+            if catchup:
+                store.add_audit("", run_id, "schedule_catchup", sid,
+                                reason=f"错过 {_fmt_seconds(late)}，补跑最近一次｜{name}",
+                                actor="Scheduler")
+                LOG.info("定时任务补跑 %s（%s）：错过 %s -> %s",
+                         sid, name, _fmt_seconds(late), run_id)
+            else:
+                LOG.info("定时任务已触发 %s（%s）-> %s", sid, name, run_id)
             fired += 1
         except Exception as e:
-            LOG.warning("定时任务执行失败 %s（%s）：%s", s.get("id"), s.get("name"), e)
+            LOG.warning("定时任务执行失败 %s（%s）：%s", sid, name, e)
     return fired
 
 
