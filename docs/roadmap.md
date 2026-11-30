@@ -134,7 +134,9 @@ python -m mingjian serve --no-open    # 或 docker compose up -d
 
 ### 4. 已知环境坑
 
-- GitHub 推送被本地代理阻断：`git -c "http.https://github.com.proxy=" push origin main`。
+- GitHub 推送被本地代理阻断（`http.https://github.com.proxy` 指向 127.0.0.1）：bash / PowerShell 用
+  `git -c "http.https://github.com.proxy=" push origin main`；Windows cmd 会吞掉等号前的引号，
+  改用不带引号的 `git -c http.https://github.com.proxy= push origin main`。
 - PowerShell 5.1 发送中文 JSON 请求会乱码：接口冒烟改用 python / urllib 或 curl。
 - 服务可多副本：共用一个库即可，定时任务靠数据库租约只触发一次；重启后看 `/api/governance/health` 的 `uptime_sec` 确认是新进程。SQLite 写入串行，副本多时换 PostgreSQL / MySQL。
 - Docker 方式：`docker compose up -d`，`data/`、`output/`、`logs/` 已挂载为卷，重建容器不丢；镜像内已构建前端，`materials/` 需要批量解析时再挂只读卷。
