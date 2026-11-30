@@ -19,10 +19,108 @@ from . import compare, pipeline, research
 
 LOG = _get_logger("jobs")
 
+WORKER_ID = store.WORKER_ID
+
 _LOCK = threading.Lock()
 _JOBS: dict[str, dict] = {}
 # 取消信号只放内存：进程重启后线程已不在，不能再取消；此时只能续跑。
+# 多副本下另外写一份数据库标记，由真正在跑的进程轮询消化。
 _CANCEL: set[str] = set()
+_CANCEL_SEEN: dict[str, float] = {}
+_HB: threading.Thread | None = None
+_HB_STOP = threading.Event()
+
+
+def _touch(kind: str, ident: str, ttl: int = 90) -> None:
+    try:
+        store.touch_lease(kind, ident, WORKER_ID, ttl)
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("租约写入失败 %s:%s（%s）", kind, ident, e)
+
+
+def _release(job: dict) -> None:
+    """结束时清理内存取消集、取消标记与运行租约。"""
+    rid = job.get("id") or ""
+    if not rid:
+        return
+    _CANCEL.discard(rid)
+    _CANCEL_SEEN.pop(rid, None)
+    try:
+        store.drop_lease("run", rid)
+        store.clear_cancel(rid)
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("租约清理失败 run=%s（%s）", rid, e)
+
+
+def request_cancel(rid: str) -> None:
+    """发出取消：本进程直接置内存标记，其它副本靠数据库标记接力。"""
+    _CANCEL.add(rid)
+    try:
+        store.request_cancel(rid)
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("取消信号写入失败 run=%s（%s）", rid, e)
+
+
+def cancelled(rid: str) -> bool:
+    """检查取消；跨进程标记每 2 秒最多查一次库，避免长循环里频繁往返。"""
+    if rid in _CANCEL:
+        return True
+    now = time.monotonic()
+    if _CANCEL_SEEN.get(rid, 0.0) > now - 2:
+        return False
+    _CANCEL_SEEN[rid] = now
+    try:
+        return store.cancel_requested(rid)
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _heartbeat_loop(interval: int, ttl: int) -> None:
+    """定期续约本进程与它在跑的任务；进程崩掉后租约过期，重启时才能正确归集。"""
+    while True:
+        try:
+            _touch("worker", WORKER_ID, ttl)
+            with _LOCK:
+                active = [rid for rid, job in _JOBS.items()
+                          if job.get("status") in ("queued", "running")]
+            for rid in active:
+                _touch("run", rid, ttl)
+            for tid in research.active_ids():
+                _touch("research", tid, ttl)
+        except Exception as e:  # noqa: BLE001
+            LOG.warning("心跳续约失败：%s", e)
+        if _HB_STOP.wait(max(5, int(interval))):
+            break
+
+
+def start_heartbeat(interval: int = 30, ttl: int = 90) -> bool:
+    """启动心跳；重复调用不会起第二个线程。"""
+    global _HB
+    with _LOCK:
+        if _HB is not None and _HB.is_alive():
+            return False
+        _HB_STOP.clear()
+        _HB = threading.Thread(target=_heartbeat_loop, args=(interval, ttl),
+                               name="mingjian-heartbeat", daemon=True)
+        _HB.start()
+    return True
+
+
+def stop_heartbeat() -> None:
+    global _HB
+    _HB_STOP.set()
+    _HB = None
+
+
+def attach_run(rid: str) -> None:
+    """续跑前重新认领：写租约并清掉上次遗留的取消标记。"""
+    _CANCEL.discard(rid)
+    _CANCEL_SEEN.pop(rid, None)
+    _touch("run", rid)
+    try:
+        store.clear_cancel(rid)
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("取消标记清理失败 run=%s（%s）", rid, e)
 
 
 def _report_path(rid: str) -> Path:
@@ -47,7 +145,8 @@ def _result_from_db(rid: str) -> dict | None:
     facts = []
     for row in store.facts_of_run(rid):
         full_id = row.get("id") or ""
-        short_id = full_id[len(rid) + 1:] if full_id.startswith(rid + "-") else full_id
+        short_id = full_id[len(
+            rid) + 1:] if full_id.startswith(rid + "-") else full_id
         doc = by_id.get(row.get("doc_id") or "", {})
         facts.append({
             "id": short_id, "doc_id": row.get("doc_id"),
@@ -139,7 +238,7 @@ def _worker(job: dict, cfg, resume: bool = False) -> None:
         res = pipeline.run(
             job["company"], cfg=cfg, on_event=lambda e: _job_push(job, e),
             run_id=job["id"], resume=resume,
-            cancel_check=lambda: job["id"] in _CANCEL,
+            cancel_check=lambda: cancelled(job["id"]),
         )
         job["result"] = res
         job["status"] = "done"
@@ -155,16 +254,17 @@ def _worker(job: dict, cfg, resume: bool = False) -> None:
         job["error"] = f"{type(e).__name__}: {e}"
         _job_push(job, {"type": "log", "level": "error", "msg": job["error"],
                         "ts": time.strftime("%H:%M:%S")})
-        LOG.exception("企业洞察任务失败 run=%s company=%s", job.get("id"), job.get("company"))
+        LOG.exception("企业洞察任务失败 run=%s company=%s",
+                      job.get("id"), job.get("company"))
     finally:
-        _CANCEL.discard(job["id"])
+        _release(job)
 
 
 def _compare_worker(job: dict, names: list[str], cfg, self_key: str = "") -> None:
     try:
         job["status"] = "running"
         res = compare.run(names, cfg=cfg, on_event=lambda e: _job_push(job, e),
-                          self_key=self_key, cancel_check=lambda: job["id"] in _CANCEL)
+                          self_key=self_key, cancel_check=lambda: cancelled(job["id"]))
         job["result"] = res
         job["status"] = "done"
         store.finish_run(job["id"], "done", res.get("stats") or {})
@@ -190,7 +290,7 @@ def _compare_worker(job: dict, names: list[str], cfg, self_key: str = "") -> Non
         LOG.exception("竞品追踪任务失败 run=%s names=%s", job.get("id"),
                       "、".join(names) if names else "-")
     finally:
-        _CANCEL.discard(job["id"])
+        _release(job)
 
 
 def _cfg_from_params(params: dict, max_fetch_cap: int = 40):
@@ -222,12 +322,14 @@ def _enqueue_run(company: str, cfg, trigger: str = "") -> str:
     rid = _new_rid("R", company)
     # 先落一行 runs：即使第 1 步就失败/被取消，重启后也能识别这次运行并续跑
     store.create_run(rid, "", company, cfg.to_dict())
+    _touch("run", rid)
     job = _new_job(rid, company)
     with _LOCK:
         _JOBS[rid] = job
     threading.Thread(target=_worker, args=(job, cfg), daemon=True).start()
     if trigger:
-        store.add_audit("", rid, "enqueue", company, reason=trigger, actor="Scheduler")
+        store.add_audit("", rid, "enqueue", company,
+                        reason=trigger, actor="Scheduler")
     return rid
 
 
@@ -237,12 +339,15 @@ def _enqueue_compare(names: list[str], cfg, self_key: str = "", trigger: str = "
     # entity_key 留空：竞品追踪不是单一主体，不能参与指标/专题的"最近一次运行"选择
     store.create_run(rid, "", company, {"companies": names, "days": cfg.days,
                                         "max_fetch": cfg.max_fetch})
+    _touch("run", rid)
     job = _new_job(rid, company, kind="compare")
     with _LOCK:
         _JOBS[rid] = job
-    threading.Thread(target=_compare_worker, args=(job, names, cfg, self_key), daemon=True).start()
+    threading.Thread(target=_compare_worker, args=(
+        job, names, cfg, self_key), daemon=True).start()
     if trigger:
-        store.add_audit("", rid, "enqueue", company, reason=trigger, actor="Scheduler")
+        store.add_audit("", rid, "enqueue", company,
+                        reason=trigger, actor="Scheduler")
     return rid
 
 
@@ -253,8 +358,10 @@ def _start_scheduled(s: dict) -> str:
     _catchup（补跑）与 _manual（手动触发）由调用方注入，写入最近运行方式与审计。
     """
     params = s.get("params") or {}
-    mode = "catchup" if s.get("_catchup") else ("manual" if s.get("_manual") else "scheduled")
-    prefix = {"catchup": "补跑定时任务", "manual": "手动触发定时", "scheduled": "定时任务"}[mode]
+    mode = "catchup" if s.get("_catchup") else (
+        "manual" if s.get("_manual") else "scheduled")
+    prefix = {"catchup": "补跑定时任务",
+              "manual": "手动触发定时", "scheduled": "定时任务"}[mode]
     if s.get("kind") == "research":
         task = research.start(str(params.get("template") or ""),
                               params.get("args") or {}, source="schedule")
@@ -265,7 +372,8 @@ def _start_scheduled(s: dict) -> str:
         return task["id"]
     cfg = _cfg_from_params(params)
     if s.get("kind") == "compare":
-        names = [str(c).strip() for c in (params.get("companies") or []) if str(c).strip()]
+        names = [str(c).strip()
+                 for c in (params.get("companies") or []) if str(c).strip()]
         if len(names) < 2:
             raise ValueError("竞品追踪至少需要两家公司")
         rid = _enqueue_compare(names, cfg, params.get("self_key") or "",

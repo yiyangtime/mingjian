@@ -45,7 +45,8 @@ def _port_in_use(host: str, port: int) -> bool:
         return s.connect_ex((host, port)) == 0
 
 
-def serve(port: int = 8765, host: str = "127.0.0.1", open_browser: bool = True) -> None:
+def serve(port: int = 8765, host: str = "127.0.0.1", open_browser: bool = True,
+          workers: int = 1) -> None:
     store.init()
     # Windows 允许两个进程绑同一端口，第二个会静默「成功」但请求可能被旧进程接走，
     # 改了代码却看不到效果，排查成本很高。这里先探一下。
@@ -55,13 +56,21 @@ def serve(port: int = 8765, host: str = "127.0.0.1", open_browser: bool = True) 
         LOG.warning("端口 %s:%s 已被占用，可能重复启动", host, port)
     url = f"http://{host}:{port}/"
     print(f"明鉴 · 产业情报 已启动： {url}")
+    if workers and int(workers) > 1:
+        print(f"多副本模式：{int(workers)} 个 worker，定时任务由数据库租约选出唯一执行者。")
     print("提示：在页面输入公司名称，服务端会真实联网采集。")
     print("按 Ctrl+C 停止。")
     LOG.info("服务启动 %s（FastAPI + uvicorn，根目录 %s）", url, ROOT)
     if open_browser:
         threading.Timer(0.8, lambda: webbrowser.open(url)).start()
     try:
-        uvicorn.run(create_app(), host=host, port=port, log_config=None, access_log=False)
+        if workers and int(workers) > 1:
+            # 多 worker 需要以工厂字符串启动；每个进程各自建 app、心跳与调度租约
+            uvicorn.run("mingjian.api.app:create_app", factory=True, workers=int(workers),
+                        host=host, port=port, log_config=None, access_log=False)
+        else:
+            uvicorn.run(create_app(), host=host, port=port,
+                        log_config=None, access_log=False)
     except KeyboardInterrupt:
         pass
     print("\n已停止。")

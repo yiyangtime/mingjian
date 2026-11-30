@@ -69,6 +69,13 @@ class Config:
     # 数据库（可选）。留空则使用 data/mingjian.db；支持 sqlite / postgresql / mysql
     db_url: str = ""
 
+    # OCR（可选）。只用于无文本层的扫描件；留空自动在 PATH 里找 tesseract，
+    # 找不到就保持原样降级，不阻断整批取数。
+    ocr_cmd: str = ""
+    ocr_lang: str = "chi_sim+eng"
+    ocr_timeout: float = 20.0
+    ocr_max_pages: int = 3
+
     @property
     def llm_enabled(self) -> bool:
         return bool(self.llm_base and self.llm_key and self.llm_model)
@@ -106,6 +113,10 @@ def load() -> Config:
         "LLM_KEY": ("llm_key", str),
         "LLM_MODEL": ("llm_model", str),
         "DB_URL": ("db_url", str),
+        "OCR_CMD": ("ocr_cmd", str),
+        "OCR_LANG": ("ocr_lang", str),
+        "OCR_TIMEOUT": ("ocr_timeout", float),
+        "OCR_MAX_PAGES": ("ocr_max_pages", int),
     }
     for suffix, (attr, caster) in env_map.items():
         for prefix in ("MINGJIAN_", "AGENT_"):

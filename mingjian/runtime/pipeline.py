@@ -72,7 +72,8 @@ class Pipeline:
     def _step(self, idx: int, name: str, status: str, detail: str = "") -> None:
         if status == "start":
             self._tick()
-        self.on({"type": "step", "idx": idx, "name": name, "status": status, "detail": detail})
+        self.on({"type": "step", "idx": idx, "name": name,
+                "status": status, "detail": detail})
 
     def _tick(self) -> None:
         """在每个步骤边界检查是否被取消；长循环里也会主动调用。"""
@@ -125,11 +126,13 @@ class Pipeline:
         except Exception as e:
             self.stats["elapsed_sec"] = round(time.time() - t0, 1)
             self._log(f"运行中断：{type(e).__name__}: {e}", "error")
-            store.finish_run(self.run_id, "failed", self.stats, f"{type(e).__name__}: {e}")
+            store.finish_run(self.run_id, "failed", self.stats,
+                             f"{type(e).__name__}: {e}")
             raise
         self.stats["elapsed_sec"] = round(time.time() - t0, 1)
         store.finish_run(self.run_id, "done", self.stats)
-        self._log(f"完成，用时 {self.stats['elapsed_sec']} 秒，{len(self.facts)} 条事实", "ok")
+        self._log(
+            f"完成，用时 {self.stats['elapsed_sec']} 秒，{len(self.facts)} 条事实", "ok")
         self.on({"type": "done", "run_id": self.run_id, "stats": self.stats})
         return {
             "run_id": self.run_id, "company": self.company, "entity": self.entity,
@@ -156,15 +159,18 @@ class Pipeline:
         p = cp.get("payload") or {}
         run = store.get_run(self.run_id) or {}
         self.entity_key = p.get("entity_key") or run.get("entity_key", "")
-        self.entity = p.get("entity") or store.get_entity(self.entity_key) or {}
+        self.entity = p.get("entity") or store.get_entity(
+            self.entity_key) or {}
         self.profile = p.get("profile") or {}
         self.quote = p.get("quote") or {}
         self.stats = p.get("stats") or {}
-        self.event_rules_version = p.get("event_rules_version") or self.event_rules_version or "baseline"
+        self.event_rules_version = p.get(
+            "event_rules_version") or self.event_rules_version or "baseline"
         self.event_rules = EX.rules_for_version(self.event_rules_version)
         if int(cp["step"]) >= 2:
             # 第 2 步已完成，检索词不再使用；保留当次采集记录的版本号
-            self.search_terms_version = p.get("search_terms_version") or self.search_terms_version
+            self.search_terms_version = p.get(
+                "search_terms_version") or self.search_terms_version
         else:
             # 会重跑第 2 步，检索词取当次生效值，版本号同步
             self.search_terms_version = ST.active_version()
@@ -178,7 +184,8 @@ class Pipeline:
         out = []
         for row in store.facts_of_run(self.run_id):
             full = row.get("id") or ""
-            short = full[len(self.run_id) + 1:] if full.startswith(self.run_id + "-") else full
+            short = full[len(self.run_id) +
+                         1:] if full.startswith(self.run_id + "-") else full
             doc = by_id.get(row.get("doc_id") or "", {})
             out.append({
                 "id": short, "doc_id": row.get("doc_id"),
@@ -210,13 +217,16 @@ class Pipeline:
             ent = {"short_name": self.company, "code": "", "org_id": "", "market": "",
                    "column": "", "resolved_by": "none"}
         self.entity = ent
-        self.entity_key = (ent.get("code") or ent.get("short_name") or self.company).strip()
+        self.entity_key = (ent.get("code") or ent.get(
+            "short_name") or self.company).strip()
         name = ent.get("short_name") or self.company
-        self._log(f"匹配到主体：{name} {ent.get('code') or ''}（{ent.get('resolved_by')}）")
+        self._log(
+            f"匹配到主体：{name} {ent.get('code') or ''}（{ent.get('resolved_by')}）")
 
         if ent.get("code"):
             with ThreadPoolExecutor(max_workers=2) as ex:
-                f1 = ex.submit(eastmoney.profile, ent["code"], ent.get("market", ""))
+                f1 = ex.submit(eastmoney.profile,
+                               ent["code"], ent.get("market", ""))
                 f2 = ex.submit(eastmoney.quote, ent["code"])
                 try:
                     self.profile = f1.result(timeout=25)
@@ -228,7 +238,8 @@ class Pipeline:
                     self._log(f"行情获取失败（{type(e).__name__}），报告不含市值", "warn")
 
         if self.profile.get("full_name"):
-            self._log(f"全称：{self.profile['full_name']}｜行业：{self.profile.get('industry', '—')}")
+            self._log(
+                f"全称：{self.profile['full_name']}｜行业：{self.profile.get('industry', '—')}")
 
         store.upsert_entity(
             self.entity_key, name=self.company,
@@ -241,10 +252,12 @@ class Pipeline:
         params["search_terms_version"] = self.search_terms_version or ST.active_version()
         store.create_run(self.run_id, self.entity_key, self.company, params)
         self._save_cp(1)
-        self._step(1, "实体解析", "done", f"{name} {ent.get('code') or ''}".strip())
+        self._step(1, "实体解析", "done",
+                   f"{name} {ent.get('code') or ''}".strip())
 
     def _names(self) -> set[str]:
-        ns = {self.entity.get("short_name"), self.company, self.profile.get("full_name")}
+        ns = {self.entity.get("short_name"), self.company,
+              self.profile.get("full_name")}
         return {n for n in ns if n}
 
     # ---- 2. 采集 ----
@@ -328,32 +341,51 @@ class Pipeline:
     def _record_collect(self, trace: dict) -> None:
         """采集留痕：统计进 runs.stats，被拒条目落到 output/collect/<run_id>.jsonl。
 
-        只记标题、链接与拒因，不存正文。用途是区分“检索词没召回”和“召回了
-        但被主体过滤误杀”——后者现在可以人工复核，前者仍需接口层日志。
+        记标题、链接、拒因、检索摘要与采集主体名，不存抓取到的正文。用途是
+        区分“检索词没召回”和“召回了但被主体过滤误杀”——后者可以人工复核，
+        也能经 optimize recall --from-collect 直接生成召回候选
+        （离线重跑主体核验）；前者仍需接口层日志。另落一份候选快照
+        `-snapshot.jsonl`（含重复项与路 / 页），供 optimize depth 按页数重放。
         """
         queries = trace.get("queries") or []
         rejected = trace.get("rejected") or []
+        snapshot = trace.get("snapshot") or []
+        names = sorted(self._names())
         name = f"{self.run_id}.jsonl"
         try:
             path = OUT_DIR / "collect" / name
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("w", encoding="utf-8") as fh:
                 for row in rejected:
-                    fh.write(json.dumps({"run_id": self.run_id, **row},
+                    fh.write(json.dumps({"run_id": self.run_id, "names": names, **row},
                                         ensure_ascii=False) + "\n")
         except OSError as e:
             self._log(f"采集留痕写入失败：{type(e).__name__}", "warn")
             name = ""
+        snap_name = ""
+        try:
+            spath = OUT_DIR / "collect" / f"{self.run_id}-snapshot.jsonl"
+            spath.parent.mkdir(parents=True, exist_ok=True)
+            with spath.open("w", encoding="utf-8") as fh:
+                for row in snapshot:
+                    fh.write(json.dumps({"run_id": self.run_id, "names": names, **row},
+                                        ensure_ascii=False) + "\n")
+            snap_name = spath.name
+        except OSError as e:
+            self._log(f"采集快照写入失败：{type(e).__name__}", "warn")
         failed = [q for q in queries if q.get("status") == "error"]
         empty = [q for q in queries if q.get("status") == "empty"]
         self.stats["collect"] = {"queries": queries, "rejected": len(rejected),
                                  "failed": len(failed), "empty": len(empty),
-                                 "log": name}
+                                 "log": name, "snapshot": snap_name,
+                                 "snapshot_rows": len(snapshot)}
         if failed:
-            self._log(f"资讯检索失败 {len(failed)} 路：{failed[0].get('error') or ''}", "warn")
+            self._log(
+                f"资讯检索失败 {len(failed)} 路：{failed[0].get('error') or ''}", "warn")
             if len(failed) == len(queries):
                 # 部分路失败只降级；全部失败说明本轮可能整体缺资讯
-                self.errors.append(f"资讯检索全部失败：{failed[0].get('error') or '原因未知'}")
+                self.errors.append(
+                    f"资讯检索全部失败：{failed[0].get('error') or '原因未知'}")
 
     def _record_coverage(self, docs: list[dict]) -> None:
         """公告覆盖对照：公开披露的事项是否在同一轮资讯里出现过。
@@ -397,24 +429,32 @@ class Pipeline:
         budget = self.cfg.max_fetch
         # 优先级：有事件信息的公告（全文最有价值）→ 其余公告 → 资讯
         # 例行公告（月报表、法律意见书）不占抓取预算，避免把额度浪费在图片型 PDF 上
-        anns = [d for d in self.docs if d["kind"] == "announcement" and d.get("url")]
-        info_anns = [d for d in anns if not EX.ROUTINE.search(d.get("title", ""))]
-        routine_anns = [d for d in anns if EX.ROUTINE.search(d.get("title", ""))]
+        anns = [d for d in self.docs if d["kind"]
+                == "announcement" and d.get("url")]
+        info_anns = [d for d in anns if not EX.ROUTINE.search(
+            d.get("title", ""))]
+        routine_anns = [
+            d for d in anns if EX.ROUTINE.search(d.get("title", ""))]
         anns = info_anns + routine_anns
         news = [d for d in self.docs if d["kind"] == "news" and d.get("url")]
         n_ann = min(len(anns), max(2, int(budget * 0.6)))
         targets = anns[:n_ann] + news[:max(0, budget - n_ann)]
 
         ok, failed, image_pdf = 0, 0, 0
+        pdf_fallback = {"ocr": 0, "table": 0}
 
         def work(d: dict) -> tuple[str, str]:
             url = d["url"]
             if url.lower().endswith(".pdf") or d["kind"] == "announcement":
                 from ..core import net
                 data = net.fetch(url, retries=1, timeout=25).content
-                txt = pdftext.extract_text(data)
-                if pdftext.looks_like_text(txt):
-                    return "full", txt
+                doc = pdftext.read_document(data)
+                if doc["ok"]:
+                    if doc["via"] == "ocr":
+                        pdf_fallback["ocr"] += 1
+                    if doc.get("rows"):
+                        pdf_fallback["table"] += 1
+                    return "full", doc["text"]
                 return "image_pdf", ""
             from ..core import net
             html = net.fetch(url, timeout=20).text
@@ -432,30 +472,38 @@ class Pipeline:
                     level, text = fu.result()
                 except Exception as e:
                     level, text = "fail", ""
-                    self._log(f"正文获取失败：{clip(d['title'], 30)}（{type(e).__name__}）", "warn")
+                    self._log(
+                        f"正文获取失败：{clip(d['title'], 30)}（{type(e).__name__}）", "warn")
                 if level == "full":
                     d["body"], d["evidence_level"] = text, "full"
                     ok += 1
-                    self._log(f"已取得正文：{clip(d['title'], 34)}（{cjk_count(text)} 字）")
+                    self._log(
+                        f"已取得正文：{clip(d['title'], 34)}（{cjk_count(text)} 字）")
                 elif level == "image_pdf":
                     d["evidence_level"] = "title"
                     image_pdf += 1
-                    self._log(f"公告为图片型 PDF，无法读取文本：{clip(d['title'], 30)}", "warn")
+                    self._log(
+                        f"公告为图片型 PDF，无法读取文本：{clip(d['title'], 30)}", "warn")
                 else:
                     d["evidence_level"] = "snippet"
                     failed += 1
 
+        if pdf_fallback["ocr"] or pdf_fallback["table"]:
+            self._log(f"PDF 兜底：扫描件 OCR {pdf_fallback['ocr']} 份，"
+                      f"表格还原 {pdf_fallback['table']} 份")
         self._log(f"正文解析完成：成功 {ok}，图片型 {image_pdf}，失败 {failed}")
         store.add_documents(self.docs)
         self._save_cp(3)
-        self._step(3, "正文解析", "done", f"全文 {ok} · 图片 {image_pdf} · 失败 {failed}")
+        self._step(3, "正文解析", "done",
+                   f"全文 {ok} · 图片 {image_pdf} · 失败 {failed}")
 
     # ---- 4. 抽取 ----
     def _s4_extract(self) -> None:
         self._step(4, "事实抽取", "start")
         names = self._names()
         year = time.localtime().tm_year
-        rules = self.event_rules or EX.rules_for_version(self.event_rules_version)
+        rules = self.event_rules or EX.rules_for_version(
+            self.event_rules_version)
         self.stats["event_rules_version"] = self.event_rules_version or "baseline"
         raw: list[EX.Fact] = []
         for d in self.docs:
@@ -476,11 +524,13 @@ class Pipeline:
             self._log(f"跨源合并：{dropped} 条重复报道并入同一事件，佐证数累加{note}")
 
         doc_by_id = {d["id"]: d for d in self.docs}
-        merged = [f for f in merged_all if f.confidence >= self.cfg.min_fact_conf]
+        merged = [f for f in merged_all if f.confidence >=
+                  self.cfg.min_fact_conf]
         merged.sort(key=lambda f: (-f.confidence, f.event_date or ""))
         merged = merged[:self.cfg.max_facts]
         # 冲突导致置信度跌破阈值的，不能连冲突一起消失：留给缺口清单说明
-        self.dropped_conflicts = [f.as_dict() for f in conflict_all if f not in merged]
+        self.dropped_conflicts = [f.as_dict()
+                                  for f in conflict_all if f not in merged]
         self.stats["conflicts"] = len(conflict_all)
 
         out = []
@@ -509,7 +559,8 @@ class Pipeline:
     def _s5_diff(self) -> None:
         self._step(5, "变化比对", "start")
         prev = store.last_snapshot(self.entity_key, exclude_run=self.run_id)
-        self.changes = diff.compare(self.facts, prev["facts"] if prev else None)
+        self.changes = diff.compare(
+            self.facts, prev["facts"] if prev else None)
         if prev:
             self.changes["baseline_run_at"] = prev.get("run_at")
             self._log(f"对比上次（{prev.get('run_at')}）：新增 {len(self.changes['new'])}，"
@@ -548,7 +599,8 @@ class Pipeline:
             elif polished:
                 self._log(f"模型改写未全部通过校验，回退规则判断（拦截 {len(rejected)} 条）", "warn")
                 for item in rejected[:3]:
-                    self._log(f"拦截：{item.get('text', '')[:40]}（{item.get('reason', '')}）", "warn")
+                    self._log(
+                        f"拦截：{item.get('text', '')[:40]}（{item.get('reason', '')}）", "warn")
             else:
                 self._log("模型返回不合规（引用缺失或格式错误），回退规则判断", "warn")
         judge_meta["rejected"] = len(rejected)
@@ -646,7 +698,8 @@ class Pipeline:
                       "ok" if results and ok == len(results) else "warn")
             for r in results:
                 if not r.get("ok"):
-                    self._log(f"推送失败（{r.get('name')}）：{r.get('error', '')[:80]}", "warn")
+                    self._log(
+                        f"推送失败（{r.get('name')}）：{r.get('error', '')[:80]}", "warn")
         except Exception as e:  # noqa: BLE001 —— 推送失败不能把已完成的运行拖成 failed
             self.errors.append(f"报告推送失败：{type(e).__name__}: {e}")
             self._log(f"报告推送失败：{type(e).__name__}", "warn")
@@ -666,9 +719,12 @@ def facts_csv(facts: list[dict]) -> str:
     lines = [",".join(head)]
     for f in facts:
         row = [f["id"], f["type_label"], f["statement"], f.get("amount", ""),
-               f.get("event_date", ""), f"{f['confidence']:.2f}", str(f.get("corroboration", 1)),
+               f.get("event_date", ""), f"{f['confidence']:.2f}", str(
+                   f.get("corroboration", 1)),
                f.get("conflict_note", ""),
-               f.get("source", ""), f.get("evidence_level", ""), f.get("published_at", ""),
+               f.get("source", ""), f.get(
+                   "evidence_level", ""), f.get("published_at", ""),
                f.get("evidence_quote", ""), f.get("url", "")]
-        lines.append(",".join('"' + str(c).replace('"', '""') + '"' for c in row))
+        lines.append(
+            ",".join('"' + str(c).replace('"', '""') + '"' for c in row))
     return "\ufeff" + "\r\n".join(lines)

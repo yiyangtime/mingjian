@@ -67,7 +67,8 @@ def cmd_run(args) -> int:
 
     s = res["stats"]
     print("=" * 62)
-    print(f"材料 {s['docs']} 份（公告 {s['announcements']} / 资讯 {s['news']}），正文 {s['full_text']} 份")
+    print(
+        f"材料 {s['docs']} 份（公告 {s['announcements']} / 资讯 {s['news']}），正文 {s['full_text']} 份")
     print(f"事实 {s['facts']} 条，其中高置信 {s['high_conf']} 条，全部可回溯")
     print(f"用时 {s['elapsed_sec']} 秒\n")
     print(f"报告：{md_path}")
@@ -136,7 +137,8 @@ def cmd_ls(args) -> int:
     for r in rows:
         stats = json.loads(r.get("stats") or "{}")
         n = stats.get("facts", "-")
-        print(f"{r['id']:<24}{r['company']:<12}{r['status']:<8}{r['started_at']:<21}事实 {n}")
+        print(
+            f"{r['id']:<24}{r['company']:<12}{r['status']:<8}{r['started_at']:<21}事实 {n}")
     return 0
 
 
@@ -184,7 +186,8 @@ def cmd_show(args) -> int:
     print(f"{run['company']} · {run['started_at']} · {run['status']}")
     print(f"统计：{run['stats']}\n")
     for f in facts[: args.limit]:
-        print(f"[{f['id'].split('-')[-1]}] {f['type_label']} {f['confidence']:.2f}  {f['statement']}")
+        print(
+            f"[{f['id'].split('-')[-1]}] {f['type_label']} {f['confidence']:.2f}  {f['statement']}")
     if len(facts) > args.limit:
         print(f"…… 共 {len(facts)} 条")
     return 0
@@ -207,11 +210,13 @@ def cmd_gov(args) -> int:
               f"注册地：{prof.get('address') or '—'}")
 
     res = govpolicy.collect(
-        company, industry=industry, main_business=prof.get("main_business", ""),
+        company, industry=industry, main_business=prof.get(
+            "main_business", ""),
         address=prof.get("address", ""), province=args.province,
         max_central=args.central, max_local=args.local,
         keywords=args.keyword or None,
-        on_event=lambda e: print("  " + e["msg"]) if e.get("type") == "log" else None,
+        on_event=lambda e: print(
+            "  " + e["msg"]) if e.get("type") == "log" else None,
     )
     docs = res["docs"]
     if not docs:
@@ -225,7 +230,8 @@ def cmd_gov(args) -> int:
         f = d["f"]
         rows.append([d["id"], d.get("level", ""), d.get("source", ""), d["name"],
                      d["status"], f"{d['conf']:.2f}", f.get("issuer") or "",
-                     f.get("docNo") or "", f.get("date") or "", f.get("region") or "",
+                     f.get("docNo") or "", f.get(
+                         "date") or "", f.get("region") or "",
                      f.get("support") or "", f.get("deadline") or ""])
     width = [5, 5, 16, 34, 8, 6, 20, 16, 11, 10, 34, 11]
     for r in rows[: args.limit]:
@@ -270,7 +276,8 @@ def cmd_policy(args) -> int:
     for d in docs:
         f = d["f"]
         rows.append([d["id"], d["name"], d["status"], f"{d['conf']:.2f}",
-                     f.get("issuer") or "", f.get("docNo") or "", f.get("date") or "",
+                     f.get("issuer") or "", f.get(
+                         "docNo") or "", f.get("date") or "",
                      f.get("region") or "", f.get("industry") or "",
                      f.get("support") or "", f.get("deadline") or "", d.get("issue") or ""])
     width = [6, 30, 8, 6, 22, 18, 10, 12, 14, 30, 12, 30]
@@ -278,8 +285,10 @@ def cmd_policy(args) -> int:
         print(" | ".join(str(v)[:w] for v, w in zip(r, width)))
 
     print("-" * 70)
-    print(f"材料 {st['docs']} 份（完全成功 {st['ok']} / 部分成功 {st['partial']} / 失败 {st['failed']}）")
-    print(f"字段 {st['fields']} 个，可定位原文 {st['locatable']} 个，平均置信度 {st['avg_conf']}")
+    print(
+        f"材料 {st['docs']} 份（完全成功 {st['ok']} / 部分成功 {st['partial']} / 失败 {st['failed']}）")
+    print(
+        f"字段 {st['fields']} 个，可定位原文 {st['locatable']} 个，平均置信度 {st['avg_conf']}")
     if skipped:
         print(f"跳过 {len(skipped)} 份：" + "；".join(skipped[:3]))
 
@@ -343,7 +352,8 @@ def cmd_sched(args) -> int:
                 if task["status"] in ("done", "failed", "cancelled"):
                     break
                 time.sleep(1)
-            print(f"状态：{research.STATUS_TEXT.get(task['status'], task['status'])}")
+            print(
+                f"状态：{research.STATUS_TEXT.get(task['status'], task['status'])}")
             md = OUT_DIR / f"研究任务_{task['id']}.md"
             for _ in range(20):
                 if md.exists():
@@ -355,7 +365,8 @@ def cmd_sched(args) -> int:
             return 0 if task["status"] == "done" else 1
         if s.get("kind") == "compare":
             from .runtime import compare
-            names = [str(c).strip() for c in (params.get("companies") or []) if str(c).strip()]
+            names = [str(c).strip()
+                     for c in (params.get("companies") or []) if str(c).strip()]
             if len(names) < 2:
                 print("该任务的公司列表不足两家，无法执行")
                 return 1
@@ -376,7 +387,8 @@ def cmd_sched(args) -> int:
     if not args.company and not args.companies and not args.template:
         rows = store.list_schedules()
         if not rows:
-            print("还没有定时任务。新建：python -m mingjian sched --company 某某科技 --daily --time 09:00")
+            print(
+                "还没有定时任务。新建：python -m mingjian sched --company 某某科技 --daily --time 09:00")
             return 0
         print(f"{'编号':<22}{'名称':<24}{'规则':<14}{'下次运行':<21}{'状态':<6}最近运行")
         print("-" * 100)
@@ -398,7 +410,8 @@ def cmd_sched(args) -> int:
 
     if args.template:
         from .runtime import research
-        tpl = next((t for t in research.templates() if t["id"] == args.template), None)
+        tpl = next((t for t in research.templates()
+                   if t["id"] == args.template), None)
         if not tpl:
             print(f"未知研究模板：{args.template}")
             return 1
@@ -414,19 +427,24 @@ def cmd_sched(args) -> int:
             return 1
         kind = "research"
         params = {"template": args.template, "args": norm}
-        probe = norm.get("company") or norm.get("keyword") or norm.get("products") or ""
+        probe = norm.get("company") or norm.get(
+            "keyword") or norm.get("products") or ""
         default_name = tpl["title"] + (f" · {probe}" if probe else "")
     elif args.companies:
-        names = [c.strip() for c in args.companies.replace("，", ",").split(",") if c.strip()]
+        names = [c.strip() for c in args.companies.replace(
+            "，", ",").split(",") if c.strip()]
         if len(names) < 2:
             print('竞品追踪至少需要两家公司，用 --companies "A,B" 给出')
             return 1
         kind = "compare"
-        params = {"companies": names[:6], "days": args.days, "max_fetch": args.fetch}
-        default_name = " · ".join(names[:3]) + (" 等" if len(names) > 3 else "") + " 竞品追踪报告"
+        params = {"companies": names[:6],
+                  "days": args.days, "max_fetch": args.fetch}
+        default_name = " · ".join(
+            names[:3]) + (" 等" if len(names) > 3 else "") + " 竞品追踪报告"
     else:
         kind = "run"
-        params = {"company": args.company.strip(), "days": args.days, "max_fetch": args.fetch}
+        params = {"company": args.company.strip(), "days": args.days,
+                  "max_fetch": args.fetch}
         default_name = args.company.strip() + " 企业洞察"
 
     seed = json.dumps(params, sort_keys=True, ensure_ascii=False)
@@ -443,7 +461,8 @@ def cmd_sched(args) -> int:
 
 def cmd_serve(args) -> int:
     from .server import serve
-    serve(port=args.port, host=args.host, open_browser=not args.no_open)
+    serve(port=args.port, host=args.host, open_browser=not args.no_open,
+          workers=getattr(args, "workers", 1))
     return 0
 
 
@@ -459,7 +478,8 @@ def cmd_subject(args) -> int:
         print(f"{'企业名称':<22}{'覆盖维度':<8}{'更新时间'}")
         for s in rows:
             cov = subject.coverage(s, DIMENSIONS)
-            print(f"{s.get('name', ''):<22}{cov['filled']}/{cov['total']}{'':<5}{s.get('updated_at', '')}")
+            print(
+                f"{s.get('name', ''):<22}{cov['filled']}/{cov['total']}{'':<5}{s.get('updated_at', '')}")
         return 0
 
     if not args.company:
@@ -486,7 +506,8 @@ def cmd_subject(args) -> int:
         return 0
     s = subject.save(data)
     cov = subject.coverage(s, DIMENSIONS)
-    print(f"已保存：{s['name']}，覆盖 {cov['filled']}/{cov['total']} 个对标维度（企业自述，不冒充公开事实）")
+    print(
+        f"已保存：{s['name']}，覆盖 {cov['filled']}/{cov['total']} 个对标维度（企业自述，不冒充公开事实）")
     for f in subject.baseline(s):
         print(f"  {f['id']}〔{f['type']}〕{f['statement']}")
     return 0
@@ -497,7 +518,8 @@ def cmd_peers(args) -> int:
     from .services import discover
     res = discover.find(args.products, args.region, days=args.days,
                         limit=args.limit, exclude=[args.exclude] if args.exclude else [])
-    print(f"检索词：{' / '.join(res['queries'])}｜扫 {res['scanned']} 篇｜读正文 {res['fetched']} 篇")
+    print(
+        f"检索词：{' / '.join(res['queries'])}｜扫 {res['scanned']} 篇｜读正文 {res['fetched']} 篇")
     if not res["candidates"]:
         for n in res["notes"]:
             print(f"  · {n}")
@@ -509,17 +531,20 @@ def cmd_peers(args) -> int:
         print(f"  {c['name']}　[{flag}]　曝光 {c['count']} 篇")
         if ev.get("quote"):
             print(f"      原话：{ev['quote']}")
-        print(f"      出处：{ev.get('date', '')} {ev.get('source', '')} {ev.get('url', '')}")
+        print(
+            f"      出处：{ev.get('date', '')} {ev.get('source', '')} {ev.get('url', '')}")
     print("\n以上是线索不是结论：曝光频次不代表规模或份额；带代码的可直接进竞品追踪。")
     if args.csv:
         import csv
         with open(args.csv, "w", encoding="utf-8-sig", newline="") as fh:
             w = csv.writer(fh)
-            w.writerow(["候选企业", "曝光篇数", "是否上市", "代码", "证据原话", "证据标题", "证据链接", "日期"])
+            w.writerow(["候选企业", "曝光篇数", "是否上市", "代码",
+                       "证据原话", "证据标题", "证据链接", "日期"])
             for c in res["candidates"]:
                 ev = c.get("evidence") or {}
                 w.writerow([c["name"], c["count"], "是" if c["listed"] else "否", c["code"],
-                            ev.get("quote", ""), ev.get("title", ""), ev.get("url", ""),
+                            ev.get("quote", ""), ev.get(
+                                "title", ""), ev.get("url", ""),
                             ev.get("date", "")])
         print(f"已写出：{args.csv}")
     return 0
@@ -538,8 +563,27 @@ def _print_metrics(title: str, base: dict, cand: dict) -> None:
 
 
 def _print_eval(report: dict) -> None:
-    _print_metrics("离线评测", report["baseline"]["metrics"], report["candidate_metrics"])
-    print(f"候选：{report['candidate']['version']}｜新增关键词：{report['candidate']['added']}")
+    kind = report.get("kind") or ""
+    base, cand = report["baseline"]["metrics"], report["candidate_metrics"]
+    if kind == "search_terms":
+        print(f"离线评测：检索命中率 {base['fact_hit_rate']:.1%} → {cand['fact_hit_rate']:.1%}；"
+              f"噪声 {base['noise_rate']:.1%} → {cand['noise_rate']:.1%}")
+        print(f"候选：{report['candidate']['version']}｜新增 {report['candidate']['added']}"
+              f"｜移除 {report['candidate']['removed']}")
+    elif kind == "prompt_profile":
+        print(f"离线评测：提示词约束 {base['rules']} → {cand['rules']} 条；"
+              f"{base['chars']} → {cand['chars']} 字")
+        print(
+            f"候选：{report['candidate']['version']}｜新增约束 {report['candidate']['added']}")
+    elif kind == "report_template":
+        print(f"离线评测：要点 {base['judge_limit']} → {cand['judge_limit']} 条；"
+              f"已知局限 {base['limitations']} → {cand['limitations']} 条；"
+              f"篇幅 {cand['chars']} 字")
+        print(f"候选：{report['candidate']['version']}")
+    else:
+        _print_metrics("离线评测", base, cand)
+        print(
+            f"候选：{report['candidate']['version']}｜新增关键词：{report['candidate']['added']}")
     for check in report["gate"]["checks"]:
         flag = "通过" if check["ok"] else "未通过"
         print(f"  [{flag}] {check['name']}：{check['detail']}")
@@ -547,13 +591,15 @@ def _print_eval(report: dict) -> None:
     if report.get("errors", {}).get("new"):
         print("新增错误：")
         for row in report["errors"]["new"][:5]:
-            print(f"  {row['id']} {row['title']}：{row['expected']} → {row['predicted']}")
+            print(
+                f"  {row['id']} {row['title']}：{row['expected']} → {row['predicted']}")
     if report.get("evaluation_file"):
         print(f"评测文件：{_rel(report['evaluation_file'])}")
 
 
 def cmd_optimize(args) -> int:
     """离线候选评测、门禁上线、回滚与历史查看。不触网、不启动管道。"""
+    from .infra import tuning
     from .services import optimizer, searchterms
 
     action = getattr(args, "opt_cmd", "")
@@ -561,11 +607,13 @@ def cmd_optimize(args) -> int:
         if action == "baseline":
             result = optimizer.evaluate_cases(args.cases)
             print(f"基线版本：{result['version']}｜样本 {result['case_count']} 条")
-            print(f"准确率 {result['metrics']['accuracy']:.1%}｜宏 F1 {result['metrics']['macro_f1']:.3f}")
+            print(
+                f"准确率 {result['metrics']['accuracy']:.1%}｜宏 F1 {result['metrics']['macro_f1']:.3f}")
             if result["errors"]:
                 print("基线错误：")
                 for row in result["errors"][:5]:
-                    print(f"  {row['id']} {row['title']}：{row['expected']} → {row['predicted']}")
+                    print(
+                        f"  {row['id']} {row['title']}：{row['expected']} → {row['predicted']}")
             return 0
         if action == "draft":
             result = optimizer.draft(args.cases, args.out, version=args.version,
@@ -575,7 +623,8 @@ def cmd_optimize(args) -> int:
                   f"判错 {result['errors']} 条 / 共 {result['cases']} 条")
             print(f"建议关键词：{result['suggested']}")
             for row in result["reviewed"]:
-                print(f"  {row['id']} {row['expected']} ← {row['predicted']}：{row['word']}")
+                print(
+                    f"  {row['id']} {row['expected']} ← {row['predicted']}：{row['word']}")
             print("草案不会自动上线；复核后先 eval，再 promote")
             return 0
         if action == "harvest":
@@ -604,11 +653,29 @@ def cmd_optimize(args) -> int:
             print("expected 已留空：需人工读原文填写；hint.predicted 只是运行期判定，不是标准答案")
             return 0 if result["count"] else 1
         if action == "recall":
-            cases = optimizer.load_doc_cases(args.cases)
+            if args.from_collect:
+                result = optimizer.recall_candidates(
+                    args.out, collect_dir=args.collect_dir or None,
+                    runs=args.runs, limit=args.limit, split=args.split,
+                    cases_path=args.cases)
+                print(f"候选召回集：{_rel(result['path'])}｜{result['count']} 条"
+                      f"（扫描 {result['files']} 份留痕 / {result['scanned']} 条明细）")
+                skipped = result["skipped"]
+                print(f"跳过：重复 {skipped['duplicate']}｜重复候选 {skipped['rejected_dup']}｜"
+                      f"无标题 {skipped['no_title']}｜摘要过短 {skipped['no_body']}｜"
+                      f"无主体名 {skipped['no_names']}｜例行公告 {skipped['routine']}")
+                print("expected 已留空：复核后填 fact 或 none；先看建议可加 --draft 试跑")
+                return 0 if result["count"] else 1
+            cases = optimizer.load_doc_cases(
+                args.cases, allow_unreviewed=args.draft)
             report = optimizer.recall(cases, actor=args.actor)
             print(f"召回评测：{report['version']}｜样本 {report['cases']} 条"
                   f"｜准确率 {report['accuracy']:.1%}")
-            print(f"漏检 {len(report['missed'])} 条｜误报 {len(report['false_positive'])} 条")
+            if report["unreviewed"]:
+                print(f"标签来源：{report['unreviewed']} 条为采集建议，未经人工复核"
+                      "（--draft 试跑，不能当验收结论）")
+            print(
+                f"漏检 {len(report['missed'])} 条｜误报 {len(report['false_positive'])} 条")
             for row in report["missed"][:5]:
                 print(f"  漏检 {row['id']} {row['title']}")
             for row in report["false_positive"][:5]:
@@ -634,20 +701,24 @@ def cmd_optimize(args) -> int:
             if not data["queries"]:
                 print("  （没有统计：旧版本运行，或当次资讯采集失败）")
             if data["queries"]:
-                print(f"检索失败 {data.get('failed', 0)} 路｜无结果 {data.get('empty', 0)} 路")
+                print(
+                    f"检索失败 {data.get('failed', 0)} 路｜无结果 {data.get('empty', 0)} 路")
             cov = data.get("coverage") or {}
             if cov:
                 print(f"公告覆盖：{cov.get('covered', 0)}/{cov.get('announcements', 0)} 条在资讯中出现"
                       f"（{cov.get('ratio', 0):.0%}）｜缺口 {cov.get('gap', 0)} 条"
                       f"｜{data.get('gap_log') or '（无）'}")
                 for row in data.get("gap_rows") or []:
-                    print(f"  [{row.get('score', 0):.2f}] {row.get('title', '')}")
+                    print(
+                        f"  [{row.get('score', 0):.2f}] {row.get('title', '')}")
             print(f"被拒条目 {data['rejected']} 条，显示前 {len(data['rows'])} 条：")
             for row in data["rows"]:
                 print(f"  [{row.get('reason', '')}] {row.get('title', '')}"
                       f"｜{row.get('query', '')}")
             if data["rejected"] and not data["rows"]:
                 print("  （留痕文件缺失：统计还在，明细可能被手动清理）")
+            print(f"采集快照：{data.get('snapshot') or '（无）'}｜"
+                  f"{data.get('snapshot_rows', 0)} 条可重放候选")
             return 0
         if action == "depth":
             report = optimizer.depth_report(args.base, args.cand)
@@ -665,16 +736,34 @@ def cmd_optimize(args) -> int:
             for row in report["per_query"]:
                 print(f"  {row['query']}：候选 {row['base_raw']}→{row['cand_raw']}"
                       f"｜入围 {row['base_kept']}→{row['cand_kept']}")
-            if report["terms_changed"]:
-                print("检索词版本不同：只能看边际，不能当同词对照")
+            comp = report["comparability"]
+            level = "严格对照" if comp["strict"] else "非严格对照"
+            print(f"可比性：{level}（{comp['method']}）")
+            for reason in comp["reasons"]:
+                print(f"  未满足：{reason}")
+            replay = report["replay"]
+            if replay.get("available") and replay.get("consistent"):
+                print(f"同快照重放（{replay['base_pages']} → {replay['cand_pages']} 页）："
+                      f"入选 {replay['kept']['base']} → {replay['kept']['cand']}"
+                      f"（{replay['kept']['delta']:+d}）"
+                      f"｜新增文档 {replay['urls']['new']}"
+                      f"（带事实 {replay['new_docs_with_fact']}）")
+            elif replay.get("available"):
+                print(f"同快照重放不可用：{replay.get('reason') or '快照不一致'}")
+            else:
+                print(f"同快照重放：不可用（{replay.get('reason') or '没有采集快照'}）")
             print(f"报告：{_rel(report['report_file'])}")
             return 0
         if action == "eval":
-            report = optimizer.evaluate_file(args.candidate, args.cases, actor=args.actor)
+            report = optimizer.evaluate_file(
+                args.candidate, args.cases, actor=args.actor,
+                doc_cases_path=args.doc_cases)
             _print_eval(report)
             return 0 if report["gate"]["passed"] else 1
         if action == "promote":
-            result = optimizer.promote(args.candidate, args.cases, actor=args.actor)
+            result = optimizer.promote(
+                args.candidate, args.cases, actor=args.actor,
+                doc_cases_path=args.doc_cases)
             _print_eval(result["report"])
             print(f"已上线：{result['version']}（原版本 {result['base_version']}）")
             return 0
@@ -685,12 +774,18 @@ def cmd_optimize(args) -> int:
         if action == "status":
             data = optimizer.status(limit=args.limit)
             active = data["active"]
-            print(f"当前生效：{active['version']}｜规则 {active['rules']} 类 / {active['keywords']} 词")
+            print(
+                f"当前生效：{active['version']}｜规则 {active['rules']} 类 / {active['keywords']} 词")
             if active.get("promoted_at"):
-                print(f"上线时间：{active['promoted_at']}｜操作人：{active.get('actor') or '-'}")
+                print(
+                    f"上线时间：{active['promoted_at']}｜操作人：{active.get('actor') or '-'}")
             print(f"已归档版本：{data['versions']} 个")
             terms = searchterms.load()
-            print(f"检索词：{terms['version']}｜{len(terms['terms'])} 路（未纳入门禁）")
+            tuned = tuning.profile()
+            print(f"检索词：{terms['version']}｜{len(terms['terms'])} 路")
+            print(f"提示词约束：{len(tuned['prompt_rules'])} 条｜报告模板：要点上限 "
+                  f"{tuned['template']['judge_limit']} 条 / 已知局限 "
+                  f"{len(tuned['template']['limitations'])} 条")
             if data["evaluations"]:
                 print(f"最近评测：{data['evaluations'][0]}")
             return 0
@@ -700,7 +795,8 @@ def cmd_optimize(args) -> int:
             if not data["versions"]:
                 print("  （无）")
             for row in data["versions"]:
-                print(f"  {row['version']} ← {row.get('base_version') or '-'}｜{row.get('promoted_at') or '-'}｜{row.get('actor') or '-'}")
+                print(
+                    f"  {row['version']} ← {row.get('base_version') or '-'}｜{row.get('promoted_at') or '-'}｜{row.get('actor') or '-'}")
             print("最近评测：")
             if not data["evaluations"]:
                 print("  （无）")
@@ -715,7 +811,8 @@ def cmd_optimize(args) -> int:
 
 
 def main(argv=None) -> int:
-    p = argparse.ArgumentParser(prog="mingjian", description="明鉴：输入公司名，自动完成采集、抽取、比对与成稿")
+    p = argparse.ArgumentParser(
+        prog="mingjian", description="明鉴：输入公司名，自动完成采集、抽取、比对与成稿")
     sub = p.add_subparsers(dest="cmd")
 
     r = sub.add_parser("run", help="运行一次情报分析")
@@ -723,7 +820,8 @@ def main(argv=None) -> int:
     r.add_argument("--days", type=int, default=CFG.days, help="回溯天数")
     r.add_argument("--fetch", type=int, default=CFG.max_fetch, help="正文抓取条数上限")
     r.add_argument("--news", type=int, default=CFG.max_news, help="资讯条数上限")
-    r.add_argument("--pages", type=int, default=CFG.news_pages, help="资讯首路翻页数（加深对照用）")
+    r.add_argument("--pages", type=int, default=CFG.news_pages,
+                   help="资讯首路翻页数（加深对照用）")
     r.add_argument("--ann", type=int, default=CFG.max_ann, help="公告条数上限")
     r.add_argument("--print-all", action="store_true", help="打印完整报告")
     r.set_defaults(func=cmd_run)
@@ -785,15 +883,20 @@ def main(argv=None) -> int:
     v = sub.add_parser("serve", help="启动本地 Web 界面")
     v.add_argument("--port", type=int, default=8765)
     v.add_argument("--host", default="127.0.0.1")
+    v.add_argument("--workers", type=int, default=1,
+                   help="worker 进程数；>1 时定时任务由数据库租约选出唯一执行者（默认 1）")
     v.add_argument("--no-open", action="store_true")
     v.set_defaults(func=cmd_serve)
 
     sc = sub.add_parser("sched", help="管理定时任务（每天/每周，由 serve 进程触发）")
-    sc.add_argument("--company", default="", help="公司名；与 --companies / --template 二选一")
+    sc.add_argument("--company", default="",
+                    help="公司名；与 --companies / --template 二选一")
     sc.add_argument("--companies", default="", help="竞品追踪公司列表，逗号分隔，至少两家")
-    sc.add_argument("--template", default="", help="研究模板：company_brief / policy_match / competitor_leads")
+    sc.add_argument("--template", default="",
+                    help="研究模板：company_brief / policy_match / competitor_leads")
     sc.add_argument("--keyword", default="", help="研究模板参数：关键词（policy_match）")
-    sc.add_argument("--products", default="", help="研究模板参数：产品/品类词（competitor_leads）")
+    sc.add_argument("--products", default="",
+                    help="研究模板参数：产品/品类词（competitor_leads）")
     sc.add_argument("--region", default="", help="研究模板参数：区域限定（可选）")
     sc.add_argument("--daily", action="store_true", help="每天执行（默认）")
     sc.add_argument("--weekly", type=int, default=0, help="每周执行，1=周一 … 7=周日")
@@ -801,14 +904,16 @@ def main(argv=None) -> int:
     sc.add_argument("--name", default="", help="任务名称")
     sc.add_argument("--id", default="", help="更新已有任务时给出编号")
     sc.add_argument("--days", type=int, default=CFG.days, help="回溯天数")
-    sc.add_argument("--fetch", type=int, default=CFG.max_fetch, help="正文抓取条数上限")
+    sc.add_argument("--fetch", type=int,
+                    default=CFG.max_fetch, help="正文抓取条数上限")
     sc.add_argument("--off", action="store_true", help="创建后暂不启用")
     sc.add_argument("--delete", default="", help="删除指定任务")
     sc.add_argument("--toggle", default="", help="启用/停用指定任务")
     sc.add_argument("--run-now", default="", help="立即在本地执行一次指定任务")
     sc.set_defaults(func=cmd_sched)
 
-    d = sub.add_parser("db", help="查看当前数据库、建表与行数（默认 SQLite，可切 PostgreSQL / MySQL）")
+    d = sub.add_parser(
+        "db", help="查看当前数据库、建表与行数（默认 SQLite，可切 PostgreSQL / MySQL）")
     d.add_argument("--init", action="store_true", help="按当前连接串建表（幂等）")
     d.add_argument("--counts", action="store_true", help="逐表打印行数")
     d.set_defaults(func=cmd_db)
@@ -816,6 +921,7 @@ def main(argv=None) -> int:
     o = sub.add_parser("optimize", help="离线评测候选规则，门禁通过后上线或回滚")
     osub = o.add_subparsers(dest="opt_cmd")
     cases_default = str(ROOT / "tools" / "optimizer" / "event_cases.jsonl")
+    doc_cases_default = str(ROOT / "tools" / "optimizer" / "doc_cases.jsonl")
 
     ob = osub.add_parser("baseline", help="只跑当前生效规则的基线评测")
     ob.add_argument("--cases", default=cases_default, help="评测集（JSON 或 JSONL）")
@@ -823,34 +929,52 @@ def main(argv=None) -> int:
 
     oe = osub.add_parser("eval", help="离线对照评测候选，不改变生效规则")
     oe.add_argument("--candidate", required=True, help="候选 JSON")
-    oe.add_argument("--cases", default=cases_default, help="评测集（JSON 或 JSONL）")
+    oe.add_argument("--cases", default=cases_default, help="分类评测集（事件规则用）")
+    oe.add_argument("--doc-cases", default=doc_cases_default,
+                    help="文档级召回评测集（检索词候选用）")
     oe.add_argument("--actor", default="cli", help="操作人（写入审计）")
     oe.set_defaults(func=cmd_optimize)
 
     od = osub.add_parser("draft", help="从评测集判错样本生成候选草案，不上线")
     od.add_argument("--cases", default=cases_default, help="评测集（JSON 或 JSONL）")
-    od.add_argument("--out", default=str(ROOT / "tools" / "optimizer"), help="草案输出目录")
+    od.add_argument("--out", default=str(ROOT /
+                    "tools" / "optimizer"), help="草案输出目录")
     od.add_argument("--version", default="", help="草案版本号，默认按时间生成")
     od.add_argument("--description", default="", help="草案说明")
-    od.add_argument("--max-per-type", type=int, default=6, help="每个事件类型最多抽取几个词")
+    od.add_argument("--max-per-type", type=int,
+                    default=6, help="每个事件类型最多抽取几个词")
     od.set_defaults(func=cmd_optimize)
 
     ohv = osub.add_parser("harvest", help="把运行事实或文档导出成待标注样本，不自动标注")
-    ohv.add_argument("--out", default=str(ROOT / "tools" / "optimizer"), help="输出目录")
+    ohv.add_argument("--out", default=str(ROOT /
+                     "tools" / "optimizer"), help="输出目录")
     ohv.add_argument("--cases", default=cases_default, help="已有评测集，用于去重")
     ohv.add_argument("--kind", default="facts", choices=("facts", "docs"),
                      help="facts=分类样本；docs=文档级召回样本")
     ohv.add_argument("--limit", type=int, default=200, help="最多扫描多少条事实或文档")
     ohv.add_argument("--entity", default="", help="只导出某个实体 key 的样本")
     ohv.add_argument("--prefix", default="", help="样本编号前缀（默认 H / D）")
-    ohv.add_argument("--split", default="dev", choices=("dev", "holdout"), help="归入开发集还是保留集")
+    ohv.add_argument("--split", default="dev",
+                     choices=("dev", "holdout"), help="归入开发集还是保留集")
     ohv.add_argument("--include-covered", action="store_true",
                      help="仅 kind=docs：连已产出事实的文档一起导出")
     ohv.set_defaults(func=cmd_optimize)
 
     orc = osub.add_parser("recall", help="文档级召回评测：只判是否产出事实，不设门禁")
-    orc.add_argument("--cases", default=str(ROOT / "tools" / "optimizer" / "doc_cases.jsonl"),
-                     help="文档级召回评测集（JSON 或 JSONL）")
+    orc.add_argument("--cases", default=doc_cases_default,
+                     help="文档级召回评测集（JSON 或 JSONL）；--from-collect 时用于去重")
+    orc.add_argument("--from-collect", action="store_true",
+                     help="从 output/collect 留痕生成候选评测集，expected 留空待复核")
+    orc.add_argument("--out", default=str(ROOT / "tools" / "optimizer"),
+                     help="候选集输出目录")
+    orc.add_argument("--collect-dir", default="",
+                     help="采集留痕目录（默认 output/collect）")
+    orc.add_argument("--runs", type=int, default=10, help="最多读取最近多少份留痕")
+    orc.add_argument("--limit", type=int, default=100, help="最多少条候选")
+    orc.add_argument("--split", default="dev", choices=("dev", "holdout"),
+                     help="归入开发集还是保留集")
+    orc.add_argument("--draft", action="store_true",
+                     help="允许用 hint.proposed 试跑未复核候选")
     orc.add_argument("--actor", default="cli", help="操作人（写入审计）")
     orc.set_defaults(func=cmd_optimize)
 
@@ -866,7 +990,9 @@ def main(argv=None) -> int:
 
     op = osub.add_parser("promote", help="重新评测，门禁通过后写入版本库并切换上线")
     op.add_argument("--candidate", required=True, help="候选 JSON")
-    op.add_argument("--cases", default=cases_default, help="评测集（JSON 或 JSONL）")
+    op.add_argument("--cases", default=cases_default, help="分类评测集（事件规则用）")
+    op.add_argument("--doc-cases", default=doc_cases_default,
+                    help="文档级召回评测集（检索词候选用）")
     op.add_argument("--actor", default="cli", help="操作人（写入审计）")
     op.set_defaults(func=cmd_optimize)
 

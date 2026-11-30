@@ -1,13 +1,14 @@
-"""资讯检索词：声明式、可版本固定，暂不参与上线门禁。
+"""资讯检索词：声明式、可版本固定，按文档级召回门禁上线。
 
-检索词决定采集阶段能发现什么，比分类词更靠前。当前只做到三件事：
+检索词决定采集阶段能发现什么，比分类词更靠前。读取优先级：
 
-    - 内置基线 + 本地文件覆盖（data/optimizer/search_terms.json）；
-    - 运行开始时读取一次，版本写入 runs.params 与检查点；
-    - 每路召回条数写入 runs.stats.search_recall，用于攒对照基线。
+    1. 已上线的优化版本（active_event_rules.json 里的 search_terms）；
+    2. 本地文件覆盖（data/optimizer/search_terms.json）；
+    3. 内置基线。
 
-还没有带标注的语料来度量「该召回而未召回」，所以这里不提供 promote/rollback：
-文件只能人工编辑，改完先观察召回结构，再考虑纳入门禁。
+检索词候选由 optimize eval / promote 控制：没有标注语料时不设门禁，文件只能
+人工编辑；有了文档级召回样本（doc_cases）后，候选版本必须通过命中率不降、
+噪声不升、新增词有依据三项检查。运行开始时只读一次，版本写入 runs.params。
 """
 from __future__ import annotations
 
@@ -45,7 +46,16 @@ def normalize_terms(raw) -> list[str] | None:
 
 
 def load() -> dict:
-    """读取本地检索词配置；缺失或非法时回退内置基线，不阻断运行。"""
+    """读取生效检索词；已上线版本优先，其次本地文件，最后内置基线。"""
+    active = optstore.load_active()
+    if isinstance(active, dict):
+        terms = normalize_terms(active.get("search_terms"))
+        try:
+            version = optstore.safe_version(str(active.get("version") or ""))
+        except ValueError:
+            version = ""
+        if terms and version:
+            return {"version": version, "terms": terms, "source": "active"}
     path = file_path()
     data = optstore.read_json(path)
     if isinstance(data, dict):

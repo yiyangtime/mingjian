@@ -144,7 +144,8 @@ def _gaps(steps: list[dict]) -> list[dict]:
             continue
         if s.get("status") == "pending":
             continue
-        out.append(_item(f"{s.get('title') or s.get('key')}：{s.get('error') or '未完成'}"))
+        out.append(
+            _item(f"{s.get('title') or s.get('key')}：{s.get('error') or '未完成'}"))
     return out
 
 
@@ -169,7 +170,8 @@ def _company_brief_compose(p: dict, raw: dict, steps: list[dict]) -> dict:
     metrics_items, gaps = [], []
     for key in [k for k in raw if k.startswith("metric:")]:
         d = raw.get(key) or {}
-        name = (d.get("metric") or {}).get("name") or _metric_name(key.split(":", 1)[1])
+        name = (d.get("metric") or {}).get(
+            "name") or _metric_name(key.split(":", 1)[1])
         if d.get("ok") and d.get("rows"):
             r = d["rows"][0]
             yoy = ""
@@ -186,9 +188,11 @@ def _company_brief_compose(p: dict, raw: dict, steps: list[dict]) -> dict:
         sections.append(_sec("关键指标", metrics_items))
 
     news = raw.get("news") or {}
-    news_items = [_item(f"近 {p.get('days') or 30} 天命中 {news.get('count', 0)} 条，展示前若干条")]
+    news_items = [
+        _item(f"近 {p.get('days') or 30} 天命中 {news.get('count', 0)} 条，展示前若干条")]
     for it in (news.get("items") or [])[:6]:
-        meta = " · ".join(x for x in (it.get("source"), (it.get("published_at") or "")[:10]) if x)
+        meta = " · ".join(x for x in (it.get("source"),
+                          (it.get("published_at") or "")[:10]) if x)
         news_items.append(_item(f"{it.get('title') or '（无标题）'}{('（' + meta + '）') if meta else ''}",
                                 it.get("url") or ""))
     sections.append(_sec("近期资讯", news_items))
@@ -209,16 +213,19 @@ def _policy_match_compose(p: dict, raw: dict, steps: list[dict]) -> dict:
     d = raw.get("policy") or {}
     docs = d.get("docs") or []
     kw = keyword.casefold()
-    hits = [x for x in docs if kw in ((x.get("title") or "") + " " + (x.get("body") or "")).casefold()]
+    hits = [x for x in docs if kw in (
+        (x.get("title") or "") + " " + (x.get("body") or "")).casefold()]
     hit_items = []
     for doc in hits[:8]:
-        meta = " · ".join(x for x in (doc.get("source"), (doc.get("published_at") or "")[:10]) if x)
+        meta = " · ".join(x for x in (doc.get("source"),
+                          (doc.get("published_at") or "")[:10]) if x)
         hit_items.append(_item(f"{doc.get('title') or '（无标题）'}{('（' + meta + '）') if meta else ''}",
                                doc.get("url") or ""))
     sections = [
         _sec("命中政策", hit_items or [_item(
             f"materials 目录里没有命中「{keyword}」的政策：可先导入原文，或换一个更通用的关键词。")]),
-        _sec("扫描范围", [_item(f"扫描 {d.get('files', 0)} 个政策文件；关键词「{keyword}」按标题与正文匹配。")]),
+        _sec(
+            "扫描范围", [_item(f"扫描 {d.get('files', 0)} 个政策文件；关键词「{keyword}」按标题与正文匹配。")]),
     ]
     mem_items = _memory_items(raw)
     if mem_items:
@@ -236,7 +243,8 @@ def _competitor_compose(p: dict, raw: dict, steps: list[dict]) -> dict:
     cands = d.get("candidates") or []
     items = []
     for c in cands[:8]:
-        tag = (f"已上市 {c.get('code')}" if c.get("listed") and c.get("code") else "未上市")
+        tag = (f"已上市 {c.get('code')}" if c.get(
+            "listed") and c.get("code") else "未上市")
         ev = c.get("evidence") or {}
         items.append(_item(
             f"{c.get('name') or '（未知）'}（{tag}）· 近 {c.get('count', 0)} 篇资讯",
@@ -342,7 +350,8 @@ def digest(task: dict, base_url: str = "") -> tuple[str, str]:
     lines = [f"{task.get('title') or '研究任务'}（{task.get('id')}）", ""]
     gaps = 0
     for sec in res.get("sections") or []:
-        items = [str(it.get("text") or "").strip() for it in sec.get("items") or []]
+        items = [str(it.get("text") or "").strip()
+                 for it in sec.get("items") or []]
         items = [x for x in items if x]
         if not items:
             continue
@@ -418,7 +427,8 @@ def _summarize(skill: str, data: dict) -> str:
         if skill == "entity.resolve":
             ent = data.get("entity") or {}
             if data.get("found"):
-                tag = " · ".join(x for x in (ent.get("code"), ent.get("market")) if x)
+                tag = " · ".join(x for x in (
+                    ent.get("code"), ent.get("market")) if x)
                 return f"已识别：{ent.get('short_name') or ent.get('name') or '—'}" + (f"（{tag}）" if tag else "")
             return "未识别到上市主体，按非上市处理"
         if skill == "metric.query":
@@ -444,10 +454,12 @@ def start(template: str, params: dict | None = None, source: str = "") -> dict:
     """校验模板与参数，落一条件务并异步启动。source=schedule 表示定时创建。"""
     spec, argv = normalize(template, params)
     steps = spec["build"](argv)
-    steps.append({"key": "compose", "title": "汇总成稿", "skill": "compose", "args": {}})
+    steps.append({"key": "compose", "title": "汇总成稿",
+                 "skill": "compose", "args": {}})
     for s in steps:
         s.setdefault("args", {})
-        s.update(status="pending", elapsed_ms=0, summary="", data=None, error="")
+        s.update(status="pending", elapsed_ms=0,
+                 summary="", data=None, error="")
     task = {
         "id": "RT" + time.strftime("%Y%m%d%H%M%S") + "-" + uuid.uuid4().hex[:4].upper(),
         "template": (template or "").strip(), "title": _title(spec, argv), "status": "queued",
@@ -455,6 +467,10 @@ def start(template: str, params: dict | None = None, source: str = "") -> dict:
         "created_at": store.now(), "finished_at": None,
     }
     store.create_research_task(task)
+    try:
+        store.touch_lease("research", task["id"], store.WORKER_ID)
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("研究任务租约写入失败 %s：%s", task["id"], e)
     _launch(task["id"])
     return get(task["id"]) or task
 
@@ -465,6 +481,12 @@ def get(tid: str):
 
 def listing(limit: int = 20) -> list[dict]:
     return store.list_research_tasks(max(1, min(50, int(limit or 20))))
+
+
+def active_ids() -> list[str]:
+    """本进程正在跑的研究任务；心跳线程据此续约，多副本重启时不被误判。"""
+    with _LOCK:
+        return list(_ACTIVE)
 
 
 def cancel(tid: str):
@@ -478,6 +500,11 @@ def cancel(tid: str):
         ev = _ACTIVE.get(task["id"])
         if ev:
             ev.set()
+    try:
+        # 任务可能在另一个副本里跑，写一份数据库取消标记供它在步骤边界读取
+        store.request_cancel(task["id"])
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("研究任务取消信号写入失败 %s：%s", task["id"], e)
     task["status"] = "cancelled"
     task["finished_at"] = store.now()
     store.save_research_task(task)
@@ -494,6 +521,8 @@ def resume(tid: str):
     with _LOCK:
         if task["id"] in _ACTIVE:
             raise ValueError("任务仍在收尾，请稍后再续跑")
+    if store.lease_alive("research", task["id"]):
+        raise ValueError("任务仍在其它进程收尾，请稍后再续跑")
     for s in task["steps"]:
         if s.get("status") in ("running", "fail"):
             s["status"] = "pending"
@@ -502,6 +531,11 @@ def resume(tid: str):
     task["error"] = ""
     task["finished_at"] = None
     store.save_research_task(task)
+    try:
+        store.clear_cancel(task["id"])
+        store.touch_lease("research", task["id"], store.WORKER_ID)
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("研究任务续跑租约失败 %s：%s", task["id"], e)
     _launch(task["id"])
     return get(task["id"])
 
@@ -516,16 +550,27 @@ def _launch(tid: str) -> None:
                      name=f"research-{tid}").start()
 
 
+def _stopped(tid: str, ev: threading.Event) -> bool:
+    """本地事件或跨进程取消标记任一命中即停；步骤边界才查库，开销有限。"""
+    if ev.is_set():
+        return True
+    try:
+        return store.cancel_requested(tid)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _run(tid: str, ev: threading.Event) -> None:
     try:
         task = store.get_research_task(tid)
         if not task:
             return
-        if ev.is_set():                     # 启动前就被取消：不覆盖已落库的取消状态
+        if _stopped(tid, ev):              # 启动前就被取消：不覆盖已落库的取消状态
             return
         spec = _TEMPLATES.get(task["template"])
         if not spec:
-            task.update(status="failed", error="模板已下线", finished_at=store.now())
+            task.update(status="failed", error="模板已下线",
+                        finished_at=store.now())
             store.save_research_task(task)
             return
 
@@ -537,7 +582,7 @@ def _run(tid: str, ev: threading.Event) -> None:
         raw = {s["key"]: s.get("data") for s in task["steps"]
                if s.get("status") == "ok" and s.get("data") is not None}
         for step in task["steps"]:
-            if ev.is_set():
+            if _stopped(tid, ev):
                 break
             if step.get("status") == "ok":
                 continue
@@ -569,11 +614,11 @@ def _run(tid: str, ev: threading.Event) -> None:
                     step["error"] = (res.get("error") or "执行失败")[:300]
                     step["summary"] = "失败：" + step["error"][:80]
             store.save_research_task(task)
-            if ev.is_set():
+            if _stopped(tid, ev):
                 break
 
         task["finished_at"] = store.now()
-        if ev.is_set():
+        if _stopped(tid, ev):
             task["status"] = "cancelled"
         else:
             ok = any(s.get("status") == "ok" for s in task["steps"])
@@ -597,5 +642,11 @@ def _run(tid: str, ev: threading.Event) -> None:
         except Exception:  # noqa: BLE001
             LOG.exception("研究任务失败状态落库失败 %s", tid)
     finally:
+        # 先删租约再摘活跃标记：不在 _ACTIVE 即代表本进程已收尾，续跑不会撞上残留租约
+        try:
+            store.drop_lease("research", tid)
+            store.clear_cancel(tid)
+        except Exception as e:  # noqa: BLE001
+            LOG.warning("研究任务租约清理失败 %s：%s", tid, e)
         with _LOCK:
             _ACTIVE.pop(tid, None)

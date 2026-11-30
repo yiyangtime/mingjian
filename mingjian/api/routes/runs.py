@@ -35,18 +35,26 @@ def get_run(rid: str, since: int = 0):
             kind = "compare" if rid.startswith("C") else "run"
             steps = jobs._steps_of(rid)
             # 竞品追踪的矩阵只在内存里，重启后不伪造 result，报告文件仍可下载
-            result = jobs._result_from_db(rid) if status == "done" and kind == "run" else None
+            result = jobs._result_from_db(
+                rid) if status == "done" and kind == "run" else None
         else:
             # 极端情况下只剩事件（早期没有 runs 行的历史）：靠事件判断是否跑完
             evs = store.events_of_run(rid, 0, 5000)
             if not evs:
                 raise HTTPException(404, "找不到该运行")
-            status = "done" if any(e.get("type") == "done" for e in evs) else "failed"
-            company, kind, steps, result = "", "compare", jobs._steps_of(rid), None
+            status = "done" if any(
+                e.get("type") == "done" for e in evs) else "failed"
+            company, kind, steps, result = "", "compare", jobs._steps_of(
+                rid), None
             error = None if status == "done" else "进程重启，运行未完成；请重新发起"
     if not job and status in ("queued", "running"):
-        # 理论上启动时已归集；这里再兜一次，避免页面卡在永不结束的“运行中”
-        status, error = "failed", error or "服务重启，运行被中断；可从断点续跑"
+        # 别的副本可能正在跑：租约还在就不动；无主才归集为失败
+        if store.lease_alive("run", rid):
+            pass
+        else:
+            store.interrupt_run(rid, "服务中断，运行被中断；可从断点续跑")
+            status = "failed"
+            error = error or "服务中断，运行被中断；可从断点续跑"
     events = store.events_of_run(rid, since)
     next_seq = int(events[-1].get("seq") or 0) + 1 if events else since
     return {
@@ -69,7 +77,8 @@ def list_runs(limit: int = 20, offset: int = 0, q: str = "", status: str = ""):
             r["stats"] = json.loads(r.get("stats") or "{}")
         except Exception:
             r["stats"] = {}
-        r["kind"] = "compare" if str(r.get("id", "")).startswith("C") else "run"
+        r["kind"] = "compare" if str(
+            r.get("id", "")).startswith("C") else "run"
         r.pop("params", None)
         r.pop("judgments", None)        # 留痕体积大，只在详情接口返回
     return {"runs": rows, "total": store.count_runs(q, status),
@@ -159,8 +168,13 @@ def cancel_run(rid: str):
         job = jobs._JOBS.get(rid)
         active = bool(job and job.get("status") in ("queued", "running"))
     if not active:
+        # 任务可能在另一个副本里跑：状态与租约都对得上才允许取消
+        run = store.get_run(rid) or {}
+        active = bool(run.get("status") in ("queued", "running")
+                      and store.lease_alive("run", rid))
+    if not active:
         raise HTTPException(409, "该运行不在执行中，无法取消")
-    jobs._CANCEL.add(rid)
+    jobs.request_cancel(rid)
     store.add_audit("", rid, "cancel", rid, reason="用户取消", actor="业务用户")
     return {"ok": True, "run_id": rid,
             "note": "已发出取消信号，当前步骤结束后停止"}
@@ -187,7 +201,10 @@ def resume_run(rid: str):
     except Exception:
         params = {}
     cp = store.last_checkpoint(rid)
+    if store.lease_alive("run", rid):
+        raise HTTPException(409, "该运行的租约仍在有效期内，请稍后再续跑")
     job = jobs._new_job(rid, company)
+    jobs.attach_run(rid)
     with jobs._LOCK:
         jobs._JOBS[rid] = job
     threading.Thread(target=jobs._worker,

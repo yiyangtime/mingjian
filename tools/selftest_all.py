@@ -4,31 +4,20 @@
 
 覆盖：
   架构边界      —— 复用 selftest_arch.py：后端分层依赖、包根白名单、路由唯一性、import 目标存在、前端功能隔离、视图体积棘轮
+  PDF 解析      —— 表格按文字坐标还原行列、扫描件无文本层时如实降级、OCR 命令可带参数并走通
   政策解析      —— 复用 selftest_policy.py 的 4 个样本（子进程跑，保持原脚本可独立使用）
   指标拆分      —— 累计数转单季、缺期不出点、报告期名称映射
   专题归因      —— 毛利变动的单位盈利效应与结构效应、按名称对齐的同比
-  政策取数      —— 行业词优先级、省份识别、政策标题判定、相关度打分、批次落库与回填
+  政策取数      —— 行业词优先级、省份识别、政策标题判定、相关度打分、批次落库与回填、省站健康接口读取与降级、省站重试与缓存回放
   竞品矩阵      —— 维度×公司对齐，空维度不占行
-  技能与记忆    —— 注册表拦截、参数校验、记忆去重/召回/删除、上下文预算截断
+  技能与记忆    —— 注册表拦截、参数校验、记忆去重/召回/删除、同义改写召回、上下文预算截断
   研究任务      —— 模板参数校验、多步执行与成稿、取消与续跑、列表摘要、定时创建、导出与自动推送
   调度与落库    —— 每天/每周下次触发时间、错过补跑宽限、事件 seq、检查点、定时任务读写、审计分页总数
-  离线优化      —— 候选校验、基线对照、门禁拒绝、草案抽取、待标注采集、上线与回滚
+  离线优化      —— 候选校验、基线对照、门禁拒绝、草案抽取、待标注采集、召回候选生成、上线与回滚、检索词/提示词/模板候选门禁
 
 纯函数为主，不依赖网络；联网链路由 API 冒烟另行验证。
 """
-# ruff: noqa: E402  —— 先插 sys.path 再导入本地包
-import pathlib
-import subprocess
-import sys
-
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
-
-from mingjian.config import CFG
-from mingjian.core import context, verify
-from mingjian.infra import llm, llmcfg, push, scheduler, store
-from mingjian.infra.sources import cninfo
-from mingjian.runtime import compare, research
+# ruff: noqa: E402, I001  —— 导入顺序交给 IDE / isort；运行依赖已安装的 mingjian 包（pip install -e）
 from mingjian.services import (
     discover,
     extract,
@@ -42,6 +31,22 @@ from mingjian.services import (
     subject,
     topic,
 )
+from mingjian.runtime import compare, research
+from mingjian.infra.sources import cninfo
+from mingjian.infra import llm, llmcfg, push, scheduler, store
+from mingjian.core import context, verify
+from mingjian.config import CFG
+import pathlib
+import subprocess
+import sys
+import tempfile
+# 项目根：子进程脚本、样本与输出路径都按这里解析
+_ROOT = __import__("pathlib").Path(__file__).resolve().parent.parent
+__import__("sys").path.insert(0, str(_ROOT))
+
+
+ROOT = _ROOT
+
 
 CASES = []
 
@@ -51,6 +56,53 @@ def case(name):
         CASES.append((name, fn))
         return fn
     return deco
+
+
+# ---------------------------------------------------------------- PDF 解析
+
+@case("PDF：表格按行列还原、扫描件如实降级、OCR 命令可配置")
+def _pdf_table_and_ocr():
+    from mingjian.core import pdftext
+    samples = ROOT / "tools" / "selftest_samples"
+    table_pdf = (samples / "表格样例.pdf").read_bytes()
+
+    rows = pdftext.extract_table_rows(table_pdf)
+    assert rows[:2] == [["项目", "2024年", "2025年"],
+                        ["营业收入（万元）", "12300.50", "15800.20"]], rows
+    doc = pdftext.read_document(table_pdf)
+    assert doc["ok"] and doc["via"] == "table", doc
+    assert doc["rows"] == len(
+        rows) and "12300.50 | 15800.20" in doc["text"], doc["text"][:200]
+    pages, note = policy.read_bytes("表格样例.pdf", table_pdf)
+    assert "12300.50" in pages[0] and "表格" in note, (pages[0][:80], note)
+
+    scan = (samples / "扫描件样例.pdf").read_bytes()
+    assert pdftext.extract_text(scan) == "", "扫描件不应有文本层"
+    assert pdftext.extract_table_rows(scan) == [], "无坐标文字不应凑出表格"
+    images = pdftext.embedded_images(scan)
+    assert len(
+        images) == 1 and images[0][:8] == b"\x89PNG\r\n\x1a\n", len(images)
+
+    old = CFG.ocr_cmd
+    try:
+        # 固定成不存在的命令：不受本机是否装 tesseract 影响
+        CFG.ocr_cmd = str(samples / "no-such-ocr.exe")
+        empty = pdftext.read_document(scan)
+        assert empty["ok"] is False and empty["via"] == "empty", empty
+        assert "OCR" in empty["note"], empty["note"]
+
+        with tempfile.TemporaryDirectory() as td:
+            fake = pathlib.Path(td) / "fake_ocr.py"
+            fake.write_text("import sys\n"
+                            "sys.stdout.buffer.write("
+                            "'某某公司 2025 年营业收入 15800.20 万元'.encode('utf-8'))\n",
+                            encoding="utf-8")
+            CFG.ocr_cmd = f'"{sys.executable}" "{fake}"'
+            got = pdftext.read_document(scan)
+            assert got["ok"] and got["via"] == "ocr", got
+            assert "营业收入 15800.20" in got["text"], got["text"]
+    finally:
+        CFG.ocr_cmd = old
 
 
 # ---------------------------------------------------------------- 政策解析
@@ -115,7 +167,8 @@ def _policy_batch_roundtrip():
     import shutil
     import tempfile
     tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_pbatch_"))
-    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
     store.DB_PATH = tmpdir / "t.db"
     store.DB_URL = ""
     store._local.conn = None
@@ -127,7 +180,8 @@ def _policy_batch_roundtrip():
         govpolicy.save_last_batch(res)
         batch = govpolicy.load_last_batch()
         assert batch and batch["company"] == "比亚迪", batch
-        assert batch["docs"][0]["f"]["docNo"].startswith("粤工信融资函"), batch["docs"][0]["f"]
+        assert batch["docs"][0]["f"]["docNo"].startswith(
+            "粤工信融资函"), batch["docs"][0]["f"]
         assert batch["stats"]["ok"] == 1 and batch["at"], batch
         # 空批次不覆盖：没匹配到也是结论，但上一批有效结果仍应能回填
         govpolicy.save_last_batch({"company": "比亚迪", "docs": [], "stats": {}})
@@ -153,7 +207,8 @@ def _policy_scan_restore():
 
     from mingjian.api.routes import policies as polroutes
     tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_pscan_"))
-    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
     store.DB_PATH = tmpdir / "t.db"
     store.DB_URL = ""
     store._local.conn = None
@@ -183,12 +238,61 @@ def _policy_scan_restore():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+@case("省站健康：落盘文件存在时按省返回状态，缺失或损坏时降级为空列表")
+def _prov_health_route():
+    import json
+    import shutil
+    import tempfile
+
+    from mingjian.api.routes import system as sysroutes
+
+    tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_provh_"))
+    old = govpolicy.HEALTH
+    govpolicy.HEALTH = tmpdir / "prov_health.json"
+    total = len(govpolicy.PROVINCE_SITES)
+    try:
+        # 文件缺失：空列表 + 零计数，不抛错
+        miss = sysroutes.prov_health()
+        assert miss["sites"] == [] and miss["total"] == total, miss
+        assert (miss["probed"], miss["ok"], miss["bad"],
+                miss["untested"]) == (0, 0, 0, 0), miss
+        assert miss["checked_at"] == "", miss
+
+        # 文件存在：31 个省站全量返回，探测过的带状态、时间与原因
+        govpolicy.HEALTH.write_text(json.dumps({
+            "江苏": {"last_try": "2026-11-30 10:00", "last_ok": "2026-11-30 10:00",
+                   "ok": True, "fails": 0, "reason": ""},
+            "甘肃": {"last_try": "2026-11-30 10:01", "last_fail": "2026-11-30 10:01",
+                   "ok": False, "fails": 3, "reason": "连接超时"},
+        }, ensure_ascii=False), encoding="utf-8")
+        out = sysroutes.prov_health()
+        assert len(out["sites"]) == total, out
+        assert (out["ok"], out["bad"], out["untested"]) == (
+            1, 1, total - 2), out
+        js = next(s for s in out["sites"] if s["province"] == "江苏")
+        gs = next(s for s in out["sites"] if s["province"] == "甘肃")
+        assert js["name"] == "江苏省工业和信息化厅" and js["available"] is True, js
+        assert js["last_try"] == "2026-11-30 10:00" and js["reason"] == "", js
+        assert gs["available"] is False and gs["fails"] == 3, gs
+        assert gs["reason"] == "连接超时", gs
+        assert out["checked_at"] == "2026-11-30 10:01", out
+
+        # 文件损坏：同样不报错，全部按未探测处理
+        govpolicy.HEALTH.write_text("{不是 JSON", encoding="utf-8")
+        broken = sysroutes.prov_health()
+        assert broken["bad"] == 0 and broken["untested"] == total, broken
+    finally:
+        govpolicy.HEALTH = old
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 @case("审计分页：总数不受 limit 截断，动作与关键词筛选同口径计数")
 def _audit_page_total():
     import shutil
     import tempfile
     tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_audit_"))
-    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
     store.DB_PATH = tmpdir / "t.db"
     store.DB_URL = ""
     store._local.conn = None
@@ -222,7 +326,8 @@ def _research_tasks():
     import tempfile
     import time
     tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_research_"))
-    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
     store.DB_PATH = tmpdir / "t.db"
     store.DB_URL = ""
     store._local.conn = None
@@ -269,7 +374,8 @@ def _research_tasks():
     try:
         store.init()
         ids = [t["id"] for t in research.templates()]
-        assert set(ids) == {"company_brief", "policy_match", "competitor_leads"}, ids
+        assert set(ids) == {"company_brief",
+                            "policy_match", "competitor_leads"}, ids
         for bad in (lambda: research.start("nope", {}),
                     lambda: research.start("company_brief", {})):
             try:
@@ -279,7 +385,8 @@ def _research_tasks():
                 pass
 
         skills.run = fake
-        task = wait(research.start("company_brief", {"company": "示例公司", "days": 30})["id"])
+        task = wait(research.start("company_brief", {
+                    "company": "示例公司", "days": 30})["id"])
         assert task["status"] == "done", task
         assert all(s["status"] == "ok" for s in task["steps"]), task["steps"]
         assert calls.count("metric.query") == 3, calls
@@ -327,7 +434,8 @@ def _research_scheduled():
     from mingjian.runtime import jobs
 
     tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_research_sched_"))
-    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
     store.DB_PATH = tmpdir / "t.db"
     store.DB_URL = ""
     store._local.conn = None
@@ -388,7 +496,8 @@ def _research_scheduled():
 
         # 导出：Markdown 带标题、板块与任务号；路由返回附件
         md = research.export_md(t)
-        assert md.startswith("# 公司速览") and "任务编号" in md and "近期资讯" in md, md[:120]
+        assert md.startswith(
+            "# 公司速览") and "任务编号" in md and "近期资讯" in md, md[:120]
         resp = agents_routes.export_task(t["id"])
         assert resp.status_code == 200 and b"\xe8\xbf\x91\xe6\x9c\x9f\xe8\xb5\x84\xe8\xae\xaf" in resp.body
         try:
@@ -400,7 +509,7 @@ def _research_scheduled():
         # 定时完成自动推送：只对 source=schedule 生效，审计留痕
         push.auto_enabled = lambda: True
         push.send_all = lambda title, text: (sent.append((title, text))
-                                            or [{"name": "测试", "ok": True}])
+                                             or [{"name": "测试", "ok": True}])
         research._after_done(t)
         assert sent and "【明鉴】" in sent[-1][0], sent
         acts = [a["action"] for a in store.audit_page(limit=20)[0]]
@@ -435,7 +544,8 @@ def _schedule_catchup():
     from mingjian.runtime import jobs
 
     tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_catchup_"))
-    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
     store.DB_PATH = tmpdir / "t.db"
     store.DB_URL = ""
     store._local.conn = None
@@ -473,7 +583,8 @@ def _schedule_catchup():
         def fake_handler(s: dict) -> str:
             seen.append((s["id"], bool(s.get("_catchup"))))
             rid = "R-" + s["id"]
-            store.mark_schedule_run(s["id"], rid, "catchup" if s.get("_catchup") else "scheduled")
+            store.mark_schedule_run(
+                s["id"], rid, "catchup" if s.get("_catchup") else "scheduled")
             return rid
 
         assert scheduler.tick(fake_handler) == 2, "只补跑宽限内的两条"
@@ -522,7 +633,8 @@ def _schedule_catchup():
 
 @case("累计数拆单季：逐期差分正确")
 def _quarters_basic():
-    cm = {(2026, 1): 100.0, (2026, 2): 250.0, (2026, 3): 420.0, (2026, 4): 600.0}
+    cm = {(2026, 1): 100.0, (2026, 2): 250.0,
+          (2026, 3): 420.0, (2026, 4): 600.0}
     q = dict(metrics._quarters(cm))
     assert q["2026一季报"] == 100.0, q
     assert q["2026中报"] == 150.0, q
@@ -569,7 +681,8 @@ def _decompose_margin():
 def _decompose_mix():
     # 期初全在高毛利业务（30%），期末一半挪去低毛利业务（10%），综合毛利率 30% → 20%
     me, xe, _ = topic._decompose(
-        [{"name": "A", "ratio": 50.0, "gm": 30.0}, {"name": "B", "ratio": 50.0, "gm": 10.0}],
+        [{"name": "A", "ratio": 50.0, "gm": 30.0}, {
+            "name": "B", "ratio": 50.0, "gm": 10.0}],
         [{"name": "A", "ratio": 100.0, "gm": 30.0}, {"name": "B", "ratio": 0.0, "gm": 10.0}])
     assert abs(me) < 1e-9, me
     assert abs(xe - (-10.0)) < 1e-9, xe
@@ -589,7 +702,8 @@ def _delta_align():
 
 @case("按名称对齐两期：新增业务无同比时留空不猜")
 def _delta_new():
-    out = topic._delta([{"name": "新业务", "income": 10.0, "ratio": 5.0, "gm": 8.0}], [])
+    out = topic._delta(
+        [{"name": "新业务", "income": 10.0, "ratio": 5.0, "gm": 8.0}], [])
     d = out[0]
     assert d["dgm"] is None and d["dratio"] is None and d["dincome"] is None, d
 
@@ -637,6 +751,98 @@ def _unknown_province():
     assert diag["ok"] is False and "未收录" in diag["reason"], diag
 
 
+@case("省站探测：首轮失败自动重试，第二轮成功不记不可达")
+def _prov_retry():
+    import json
+    import shutil
+    import tempfile
+
+    tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_provretry_"))
+    old_get, old_health, old_cache = govpolicy._get, govpolicy.HEALTH, govpolicy.PROV_CACHE
+    old_wait = govpolicy.PROV_RETRY_WAIT
+    govpolicy.HEALTH = tmpdir / "prov_health.json"
+    govpolicy.PROV_CACHE = tmpdir / "prov_policy_cache.json"
+    govpolicy.PROV_RETRY_WAIT = 0
+    calls = []
+    anchor = ('<a href="https://gxt.ah.gov.cn/zwgk/tzgg/202611/aa.html">'
+              '关于组织申报2026年专精特新中小企业认定工作的通知</a>')
+
+    def flaky(url, timeout=20, retries=None):
+        calls.append((url, timeout, retries))
+        if len(calls) == 1:
+            raise govpolicy.net.FetchError(url, "timeout")
+        return anchor.encode("utf-8")
+
+    govpolicy._get = flaky
+    try:
+        items, diag = govpolicy.list_province("安徽", ["专精特新", "申报"], 3)
+        assert diag["ok"] is True and len(calls) == 2, (diag, calls)
+        # 站点探测关掉 net.fetch 内部重试，单轮 8s，两轮压在 collect 的 40s 预算内
+        assert calls[0][1:] == (govpolicy.PROV_TIMEOUT, 0), calls[0]
+        assert items and "专精特新" in items[0]["title"], items
+        assert items[0]["url"].startswith("https://gxt.ah.gov.cn/"), items
+        snap = govpolicy.health_snapshot()
+        assert snap["安徽"]["available"] is True and snap["安徽"]["fails"] == 0, snap["安徽"]
+        cache = json.loads(govpolicy.PROV_CACHE.read_text(encoding="utf-8"))
+        assert cache["安徽"]["items"][0]["url"] == items[0]["url"], cache
+    finally:
+        govpolicy._get = old_get
+        govpolicy.HEALTH, govpolicy.PROV_CACHE = old_health, old_cache
+        govpolicy.PROV_RETRY_WAIT = old_wait
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+@case("省站降级：不可达时回放 7 天内缓存，过期不回放，不污染健康文件")
+def _prov_degrade():
+    import json
+    import shutil
+    import tempfile
+    import time as _time
+
+    tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_provdeg_"))
+    old_get, old_health, old_cache = govpolicy._get, govpolicy.HEALTH, govpolicy.PROV_CACHE
+    old_wait = govpolicy.PROV_RETRY_WAIT
+    govpolicy.HEALTH = tmpdir / "prov_health.json"
+    govpolicy.PROV_CACHE = tmpdir / "prov_policy_cache.json"
+    govpolicy.PROV_RETRY_WAIT = 0
+    seed = {"安徽": {"at": _time.time(), "items": [
+        {"title": "关于组织申报2026年专精特新中小企业认定工作的通知",
+         "url": "https://gxt.ah.gov.cn/zwgk/tzgg/202611/aa.html", "date": "2026-11-01"}]}}
+    govpolicy.PROV_CACHE.write_text(json.dumps(
+        seed, ensure_ascii=False), encoding="utf-8")
+    calls = []
+
+    def down(url, timeout=20, retries=None):
+        calls.append(url)
+        raise govpolicy.net.FetchError(url, "timeout")
+
+    govpolicy._get = down
+    try:
+        items, diag = govpolicy.list_province("安徽", ["专精特新"], 3)
+        assert len(calls) == govpolicy.PROV_TRIES, calls
+        assert items and items[0]["cached"] is True, items
+        assert diag["ok"] is False and diag["degraded"] is True, diag
+        assert diag["cached_at"] and "回放" in diag["reason"], diag
+        # 降级的是取数结果，站点本身仍记为不可达
+        snap = govpolicy.health_snapshot()
+        assert snap["安徽"]["available"] is False and snap["安徽"]["fails"] == 1, snap["安徽"]
+        # 过期缓存不回放，旧政策不冒充本次取数
+        seed["安徽"]["at"] = _time.time() - (govpolicy.PROV_CACHE_HOURS + 1) * 3600
+        govpolicy.PROV_CACHE.write_text(json.dumps(
+            seed, ensure_ascii=False), encoding="utf-8")
+        items2, diag2 = govpolicy.list_province("安徽", ["专精特新"], 3)
+        assert items2 == [] and not diag2.get("degraded"), diag2
+        # 未收录省份（自测里的火星）只报错，不往健康文件里写记录
+        govpolicy.list_province("火星", ["储能"], 3)
+        raw = json.loads(govpolicy.HEALTH.read_text(encoding="utf-8"))
+        assert "火星" not in raw and "安徽" in raw, raw
+    finally:
+        govpolicy._get = old_get
+        govpolicy.HEALTH, govpolicy.PROV_CACHE = old_health, old_cache
+        govpolicy.PROV_RETRY_WAIT = old_wait
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 # ---------------------------------------------------------------- 竞品矩阵
 
 @case("竞品矩阵：维度对齐，空维度不占行")
@@ -649,7 +855,8 @@ def _matrix():
             {"type": "capacity", "ref": "B-01", "statement": "投产"}]},
     ]
     rows = compare._matrix(packs)
-    assert [r["key"] for r in rows] == ["capacity", "order"], [r["key"] for r in rows]
+    assert [r["key"] for r in rows] == [
+        "capacity", "order"], [r["key"] for r in rows]
     assert rows[0]["cells"]["A"]["n"] == 1
     assert rows[0]["cells"]["B"]["n"] == 1
     assert rows[1]["cells"]["B"]["n"] == 0
@@ -682,7 +889,8 @@ def _subject_coverage():
 
 @case("竞品矩阵：我方列标自述，且不算「多家同时动作」")
 def _matrix_self():
-    sub = subject.build({"name": "我方公司", "products": "减速器", "capacity": "1 万台"})
+    sub = subject.build(
+        {"name": "我方公司", "products": "减速器", "capacity": "1 万台"})
     self_pack = {"company": "我方公司", "tag": "我方", "self": True,
                  "facts": subject.baseline(sub), "subject": sub}
     packs = [{"company": "A", "facts": [{"id": "F01", "type": "product", "statement": "新品"}]},
@@ -694,7 +902,8 @@ def _matrix_self():
     j02 = [j for j in js if j["id"] == "J02"]
     assert j02, "两家同时动作，应当有 J02"
     assert "我方公司" not in j02[0]["who" if "who" in j02[0] else "text"], j02[0]
-    assert not any(i.startswith("S") for i in j02[0]["basis"].replace("、", ",").split(",")), j02[0]
+    assert not any(i.startswith("S")
+                   for i in j02[0]["basis"].replace("、", ",").split(",")), j02[0]
 
 
 @case("事件分类：以标题定性，正文顺手提到的词不能定性")
@@ -783,7 +992,8 @@ def _judge_support():
     # 中文数字不能绕过：八亿元 ≠ 5亿元，但八亿元 = 8亿元 = 80000万元
     cn = verify.support("公司拟投资八亿元建设生产基地。", src)
     assert not cn["ok"] and "8亿" in cn["reason"], cn
-    assert verify.figures("八亿元") == verify.figures("8亿元") == verify.figures("80000万元")
+    assert verify.figures("八亿元") == verify.figures(
+        "8亿元") == verify.figures("80000万元")
     assert verify.figures("毛利率提升五个百分点") == verify.figures("毛利率提升5个百分点")
     assert verify.figures("同比增五成") == verify.figures("同比增50%")
     # 单位被改等同改事实：5亿元 → 5万元 也要拦下
@@ -923,7 +1133,7 @@ def _report_conflict_marks():
         report.gaps(facts, [], changes, {"code": "000001"})), "缺口未列出冲突"
     dropped = [{"statement": "某项目投资5亿元（另有来源记 8亿元）"}]
     gap_text = "\n".join(report.gaps(facts, [], changes, {"code": "000001"},
-                                    dropped_conflicts=dropped))
+                                     dropped_conflicts=dropped))
     assert "未进入事实区" in gap_text, gap_text
 
 
@@ -932,7 +1142,8 @@ def _report_conflict_marks():
 @case("技能注册表：未知技能、内部技能与参数校验都拒绝")
 def _skills_guard():
     pub = {s["name"]: s for s in skills.public()}
-    assert "run.pipeline" in pub and pub["run.pipeline"]["available"] is False, pub.keys()
+    assert "run.pipeline" in pub and pub["run.pipeline"]["available"] is False, pub.keys(
+    )
     assert "memory.remember" in pub and pub["memory.remember"]["available"] is True
     bad = [("nope", {}),
            ("run.pipeline", {"company": "测试"}),
@@ -953,7 +1164,8 @@ def _memory_roundtrip():
     import shutil
     import tempfile
     tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_mem_"))
-    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
     store.DB_PATH = tmpdir / "t.db"
     store.DB_URL = ""
     store._local.conn = None
@@ -980,12 +1192,65 @@ def _memory_roundtrip():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+@case("记忆检索：同义词组命中、字面命中排前，kind / scope 过滤不变")
+def _memory_synonym_recall():
+    import shutil
+    import tempfile
+    tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_memsyn_"))
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
+    store.DB_PATH = tmpdir / "t.db"
+    store.DB_URL = ""
+    store._local.conn = None
+    try:
+        store.init()
+        # 记忆原文写「产能扩张 / 产线」，检索词用「扩产」
+        expand = memory.remember("K1", "甲公司", "新增两条产线，动力电池产能扩张 30%", "fact")
+        memory.remember("K1", "乙公司", "获得省级专项资金补贴 500 万元", "fact")
+        memory.remember("K1", "丙公司", "研发投入同比增长 12%", "note")
+        fear = memory.remember("K1", "丁公司", "研发费用 3 亿元，占营业收入 8%", "fact")
+        literal = memory.remember("K1", "戊公司", "营收 10 亿元", "fact")
+        alias = memory.remember("K1", "己公司", "营业收入 10 亿元", "fact")
+
+        hits = memory.recall("扩产", scope="K1", limit=5)
+        assert hits and hits[0]["id"] == expand["id"], hits
+        assert hits[0].get("match") and hits[0]["score"] > 0, hits[0]
+
+        hits = memory.recall("补助", scope="K1", limit=5)
+        assert any("专项资金" in h["content"] for h in hits), hits
+
+        # 字面命中优先于同义扩展：含「营收」的排在含「营业收入」的前面
+        hits = memory.recall("营收", scope="K1", limit=5)
+        ids = [h["id"] for h in hits]
+        assert literal["id"] in ids and alias["id"] in ids, hits
+        assert ids.index(literal["id"]) < ids.index(alias["id"]), hits
+
+        # kind / scope 过滤保持：研发类只回 fact，作用域外不回
+        hits = memory.recall("研发", scope="K1", kinds=["fact"])
+        assert hits and all(h["kind"] == "fact" for h in hits), hits
+        assert any(h["id"] == fear["id"] for h in hits), hits
+        assert memory.recall("研发", scope="K2") == [
+        ], memory.recall("研发", scope="K2")
+
+        # 完全无关的词不因扩展而误报
+        assert memory.recall("停产", scope="K1") == [
+        ], memory.recall("停产", scope="K1")
+    finally:
+        if getattr(store._local, "conn", None) is not None:
+            store._local.conn.close()
+        store._local.conn = old_conn
+        store.DB_PATH = old_path
+        store.DB_URL = old_url
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 @case("记忆沉淀：从运行事实生成带引用的记忆")
 def _memory_harvest():
     import shutil
     import tempfile
     tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_hv_"))
-    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
     store.DB_PATH = tmpdir / "t.db"
     store.DB_URL = ""
     store._local.conn = None
@@ -1035,7 +1300,8 @@ def _store_batch_docs():
     import shutil
     import tempfile
     tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_docs_"))
-    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
     store.DB_PATH = tmpdir / "t.db"
     store.DB_URL = ""
     store._local.conn = None
@@ -1054,7 +1320,8 @@ def _store_batch_docs():
         docs[0]["title"] = "公告1-改"
         store.add_documents(docs)
         rows = store.docs_of_run(rid)
-        assert len(rows) == 3 and any(r["title"] == "公告1-改" for r in rows), rows
+        assert len(rows) == 3 and any(
+            r["title"] == "公告1-改" for r in rows), rows
         store.add_documents([])
     finally:
         if getattr(store._local, "conn", None) is not None:
@@ -1069,11 +1336,16 @@ def _store_batch_docs():
 def _sched_next():
     from datetime import datetime
     mon = datetime(2026, 11, 23, 10, 30)          # 周一
-    assert scheduler.next_run_text({"freq": "daily", "time": "09:00"}, mon) == "2026-11-24 09:00:00"
-    assert scheduler.next_run_text({"freq": "daily", "time": "18:00"}, mon) == "2026-11-23 18:00:00"
-    assert scheduler.next_run_text({"freq": "weekly", "weekday": 5, "time": "16:00"}, mon) == "2026-11-27 16:00:00"
-    assert scheduler.next_run_text({"freq": "weekly", "weekday": 1, "time": "09:00"}, mon) == "2026-11-30 09:00:00"
-    assert scheduler.describe({"freq": "weekly", "weekday": 5, "time": "16:00"}) == "每周五 16:00"
+    assert scheduler.next_run_text(
+        {"freq": "daily", "time": "09:00"}, mon) == "2026-11-24 09:00:00"
+    assert scheduler.next_run_text(
+        {"freq": "daily", "time": "18:00"}, mon) == "2026-11-23 18:00:00"
+    assert scheduler.next_run_text(
+        {"freq": "weekly", "weekday": 5, "time": "16:00"}, mon) == "2026-11-27 16:00:00"
+    assert scheduler.next_run_text(
+        {"freq": "weekly", "weekday": 1, "time": "09:00"}, mon) == "2026-11-30 09:00:00"
+    assert scheduler.describe(
+        {"freq": "weekly", "weekday": 5, "time": "16:00"}) == "每周五 16:00"
     for bad in ({"freq": "monthly", "time": "09:00"},
                 {"freq": "daily", "time": "25:00"},
                 {"freq": "weekly", "weekday": 8, "time": "09:00"}):
@@ -1089,14 +1361,16 @@ def _store_events():
     import shutil
     import tempfile
     tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_test_"))
-    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
     store.DB_PATH = tmpdir / "t.db"
     store.DB_URL = ""
     store._local.conn = None
     try:
         store.init()
         rid = "T20260101000000-0001"
-        store.append_event(rid, 1, {"type": "step", "idx": 1, "name": "实体解析", "status": "start"})
+        store.append_event(
+            rid, 1, {"type": "step", "idx": 1, "name": "实体解析", "status": "start"})
         store.append_event(rid, 2, {"type": "log", "msg": "开始采集"})
         assert store.max_event_seq(rid) == 2
         evs = store.events_of_run(rid, 2)
@@ -1114,9 +1388,109 @@ def _store_events():
                                "enabled": True, "next_run_at": "2026-11-24 09:00:00"})
         s = store.get_schedule(sid)
         assert s["spec"]["freq"] == "daily" and s["params"]["company"] == "某某科技"
-        assert [x["id"] for x in store.due_schedules("2026-11-24 09:00:00")] == [sid]
+        assert [x["id"]
+                for x in store.due_schedules("2026-11-24 09:00:00")] == [sid]
         store.set_schedule_enabled(sid, False)
         assert store.due_schedules("2026-11-24 09:00:00") == []
+    finally:
+        if getattr(store._local, "conn", None) is not None:
+            store._local.conn.close()
+        store._local.conn = old_conn
+        store.DB_PATH = old_path
+        store.DB_URL = old_url
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+@case("多进程：调度租约、原子领取与运行归属")
+def _multiprocess():
+    import shutil
+    import tempfile
+    from datetime import datetime, timedelta
+
+    from mingjian.runtime import jobs
+
+    tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_mp_"))
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
+    store.DB_PATH = tmpdir / "t.db"
+    store.DB_URL = ""
+    store._local.conn = None
+
+    def make_schedule(sid: str, late_seconds: int = 5) -> None:
+        due = (datetime.now() - timedelta(seconds=late_seconds)).strftime(
+            "%Y-%m-%d %H:%M:%S")
+        store.upsert_schedule({"id": sid, "name": f"任务 {sid}", "kind": "run",
+                               "params": {"company": "某某科技"},
+                               "spec": {"freq": "daily", "time": "09:00"},
+                               "enabled": True, "next_run_at": due})
+
+    try:
+        store.init()
+        # 1) 调度租约：同一时刻只有一个持有者，释放后另一个副本能接管
+        assert store.acquire_lease("scheduler", "P1", 60)
+        assert not store.acquire_lease("scheduler", "P2", 60)
+        store.release_lease("scheduler", "P1")
+        assert store.acquire_lease("scheduler", "P2", 60)
+        store.release_lease("scheduler", "P2")
+
+        # 2) 到期任务用 next_run_at 做条件更新，两个副本读到同一份列表也只领到一次
+        make_schedule("S-MP-CLAIM")
+        s = store.get_schedule("S-MP-CLAIM")
+        assert store.claim_schedule(
+            "S-MP-CLAIM", s["next_run_at"], "2099-01-01 09:00:00")
+        assert not store.claim_schedule(
+            "S-MP-CLAIM", s["next_run_at"], "2099-01-01 09:01:00")
+
+        # 3) tick：拿到租约的进程触发，另一个进程同一时刻返回 0
+        make_schedule("S-MP-TICK")
+        fired = []
+
+        def fake_handler(sch: dict) -> str:
+            fired.append(sch["id"])
+            return "R-MP-TICK"
+
+        assert scheduler.tick(fake_handler, "P1") == 1
+        assert scheduler.tick(fake_handler, "P2") == 0
+        assert fired == ["S-MP-TICK"], fired
+        store.release_lease("scheduler", "P1")
+
+        # 4) 运行归属：活租约不被归集，无主运行才落失败（滚动重启）
+        store.create_run("R-MP-ALIVE", "", "甲科技", {})
+        store.touch_lease("run", "R-MP-ALIVE", "W1", 60)
+        store.create_run("R-MP-DEAD", "", "乙科技", {})
+        assert store.reconcile_interrupted_runs() == 1
+        assert store.get_run("R-MP-ALIVE")["status"] == "running"
+        assert store.get_run("R-MP-DEAD")["status"] == "failed"
+        store.drop_lease("run", "R-MP-ALIVE")
+        assert store.reconcile_interrupted_runs() == 1
+
+        # 5) 研究任务同理：有租约保留，无主归集
+        def make_task(tid: str) -> None:
+            store.create_research_task({
+                "id": tid, "template": "company_brief", "title": "示例",
+                "status": "running", "params": {}, "steps": [], "result": None,
+                "source": "", "error": "", "created_at": store.now(),
+                "finished_at": None})
+
+        make_task("RT-MP-ALIVE")
+        store.touch_lease("research", "RT-MP-ALIVE", "W1", 60)
+        make_task("RT-MP-DEAD")
+        assert store.reconcile_interrupted_research_tasks() == 1
+        assert store.get_research_task("RT-MP-ALIVE")["status"] == "running"
+        assert store.get_research_task("RT-MP-DEAD")["status"] == "failed"
+
+        # 6) 取消信号跨进程可见；续跑认领后清掉旧标记
+        jobs._CANCEL.clear()
+        jobs._CANCEL_SEEN.clear()
+        store.request_cancel("R-MP-ALIVE")
+        assert jobs.cancelled("R-MP-ALIVE")
+        jobs._CANCEL_SEEN.clear()
+        store.clear_cancel("R-MP-ALIVE")
+        assert not jobs.cancelled("R-MP-ALIVE")
+        store.request_cancel("R-MP-ALIVE")
+        jobs.attach_run("R-MP-ALIVE")
+        assert not store.cancel_requested("R-MP-ALIVE")
+        assert store.lease_alive("run", "R-MP-ALIVE")
     finally:
         if getattr(store._local, "conn", None) is not None:
             store._local.conn.close()
@@ -1134,7 +1508,8 @@ def _server_events():
     from mingjian import server
 
     tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_srv_"))
-    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
     store.DB_PATH = tmpdir / "t.db"
     store.DB_URL = ""
     store._local.conn = None
@@ -1143,12 +1518,14 @@ def _server_events():
         rid = "T20260101000000-0002"
         job = {"id": rid, "company": "测试股份", "status": "queued", "steps": {},
                "events": [], "result": None, "error": None, "seq": 0}
-        server._job_push(job, {"type": "step", "idx": 1, "name": "实体解析", "status": "start"})
+        server._job_push(job, {"type": "step", "idx": 1,
+                         "name": "实体解析", "status": "start"})
         server._job_push(job, {"type": "log", "level": "info", "msg": "开始采集"})
         server._job_push(job, {"type": "step", "idx": 1, "name": "实体解析",
                                "status": "done", "detail": "000000"})
         steps = server._steps_of(rid)
-        assert len(steps) == 1 and steps[0]["status"] == "done" and steps[0]["detail"] == "000000"
+        assert len(
+            steps) == 1 and steps[0]["status"] == "done" and steps[0]["detail"] == "000000"
         evs = store.events_of_run(rid, 2)
         assert len(evs) == 2 and evs[0]["msg"] == "开始采集" and evs[1]["seq"] == 3
         assert store.max_event_seq(rid) == 3
@@ -1174,8 +1551,10 @@ def _db_dialects():
     assert dbmod.dialect_of("mysql://u:p@h:3306/d") == "mysql"
 
     # 字符串字面量里的 ? 不能被替换；引号内的 '' 转义要正确跳过
-    assert dbmod.translate_sql("SELECT '?' , ? FROM t", "postgres") == "SELECT '?' , %s FROM t"
-    assert dbmod.translate_sql("SELECT 'it''s ?', ?", "mysql") == "SELECT 'it''s ?', %s"
+    assert dbmod.translate_sql(
+        "SELECT '?' , ? FROM t", "postgres") == "SELECT '?' , %s FROM t"
+    assert dbmod.translate_sql(
+        "SELECT 'it''s ?', ?", "mysql") == "SELECT 'it''s ?', %s"
     assert dbmod.translate_sql("SELECT ?", "sqlite") == "SELECT ?"
 
     # MySQL 保留字 key 加反引号；按完整标识符匹配，不误伤 dedupe_key / entity_key
@@ -1197,10 +1576,13 @@ def _db_dialects():
     assert pg.startswith("INSERT INTO run_events"), pg
     assert "ON CONFLICT (run_id, seq) DO UPDATE SET" in pg, pg
     assert "id=EXCLUDED.id" in pg and "seq=EXCLUDED.seq" not in pg, pg
-    assert dbmod.upsert_sql("t", cols, ("run_id", "seq"), "sqlite").startswith("INSERT OR REPLACE INTO")
-    assert dbmod.upsert_sql("t", cols, ("run_id", "seq"), "mysql").startswith("REPLACE INTO")
+    assert dbmod.upsert_sql("t", cols, ("run_id", "seq"),
+                            "sqlite").startswith("INSERT OR REPLACE INTO")
+    assert dbmod.upsert_sql("t", cols, ("run_id", "seq"),
+                            "mysql").startswith("REPLACE INTO")
 
-    assert mask_db_url("postgresql://u:secret@h:5432/d") == "postgresql://u:***@h:5432/d"
+    assert mask_db_url(
+        "postgresql://u:secret@h:5432/d") == "postgresql://u:***@h:5432/d"
     assert mask_db_url("sqlite:///data/x.db") == "sqlite:///data/x.db"
 
 
@@ -1209,7 +1591,8 @@ def _db_init_twice():
     import shutil
     import tempfile
     tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_init_"))
-    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
     store.DB_PATH = tmpdir / "t.db"
     store.DB_URL = ""
     store._local.conn = None
@@ -1236,7 +1619,8 @@ def _llm_settings():
     import tempfile
 
     tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_llm_"))
-    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
     old_cfg = (CFG.llm_base, CFG.llm_key, CFG.llm_model, CFG.llm_timeout)
     store.DB_PATH = tmpdir / "t.db"
     store.DB_URL = ""
@@ -1293,7 +1677,8 @@ def _optimizer_gate():
         assert report["gate"]["passed"], report["gate"]
         assert report["candidate_metrics"]["accuracy"] > report["baseline"]["metrics"]["accuracy"]
 
-        result = optimizer.promote(candidate_path, cases_path, actor="selftest")
+        result = optimizer.promote(
+            candidate_path, cases_path, actor="selftest")
         assert result["version"] == "cand-20261124-01"
         assert extract.active_version() == "cand-20261124-01"
         rules = extract.active_rules()
@@ -1302,12 +1687,14 @@ def _optimizer_gate():
 
         optimizer.rollback("baseline", actor="selftest")
         assert extract.active_version() == "baseline"
-        assert extract.classify("某某企业签订联合研发协议", rules=extract.active_rules())[0] == "order"
+        assert extract.classify("某某企业签订联合研发协议", rules=extract.active_rules())[
+            0] == "order"
 
         bad = {"kind": "event_rules", "version": "cand-bad-01", "base_version": "baseline",
                "add_keywords": {"risk": ["企业"]}}
         bad_path = tmpdir / "bad.json"
-        bad_path.write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
+        bad_path.write_text(json.dumps(
+            bad, ensure_ascii=False), encoding="utf-8")
         bad_report = optimizer.evaluate_file(bad_path, cases_path)
         assert not bad_report["gate"]["passed"], bad_report["gate"]
         try:
@@ -1336,7 +1723,8 @@ def _optimizer_draft():
     try:
         result = optimizer.draft(cases_path, tmpdir / "drafts")
         path = pathlib.Path(result["path"])
-        assert path.exists() and path.parent == tmpdir / "drafts", result["path"]
+        assert path.exists() and path.parent == tmpdir / \
+            "drafts", result["path"]
         cand = optimizer.load_candidate(path)
         assert "联合研发" in cand["add_keywords"].get("product", []), cand
         assert "战略投资" in cand["add_keywords"].get("finance", []), cand
@@ -1352,7 +1740,8 @@ def _optimizer_draft():
         assert extract.active_version() == "baseline", "草案不应改变生效规则"
 
         try:
-            optimizer.draft(cases_path, tmpdir / "drafts", version=cand["version"])
+            optimizer.draft(cases_path, tmpdir / "drafts",
+                            version=cand["version"])
         except ValueError:
             pass
         else:
@@ -1376,6 +1765,118 @@ def _optimizer_draft():
             except ValueError:
                 continue
             raise AssertionError(f"非法候选应被拒绝：{item}")
+    finally:
+        optstore.OPT_DIR = old_opt
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+@case("离线优化档案：检索词门禁、提示词契约、模板黄金渲染与段位保留")
+def _optimizer_profile_candidates():
+    import json
+    import shutil
+    import tempfile
+
+    from mingjian.infra import llm, optstore, tuning
+
+    tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_profile_"))
+    old_opt = optstore.OPT_DIR
+    optstore.OPT_DIR = tmpdir / "opt"
+    doc_cases = ROOT / "tools" / "optimizer" / "doc_cases.jsonl"
+    try:
+        # 检索词：新增“研发 投入”在 fact 样本里有依据，命中率上升，门禁通过
+        terms = ["扩产 产能", "订单 合作 中标", "业绩 财报", "价格 降价",
+                 "研发 投入"]
+        good = {"kind": "search_terms", "version": "terms-20261130-01",
+                "base_version": "baseline", "terms": terms}
+        path = tmpdir / "terms.json"
+        path.write_text(json.dumps(good, ensure_ascii=False), encoding="utf-8")
+        report = optimizer.evaluate_file(path, doc_cases_path=doc_cases)
+        assert report["gate"]["passed"], report["gate"]
+        assert report["candidate_metrics"]["fact_hit_rate"] > \
+            report["baseline"]["metrics"]["fact_hit_rate"], report["candidate_metrics"]
+        assert report["candidate"]["added"] == ["研发 投入"], report["candidate"]
+
+        # 门禁拒绝：新增词在 fact 样本里找不到任何文字依据
+        bad = dict(good, version="terms-20261130-02",
+                   terms=terms + ["并购 重组"])
+        bad_path = tmpdir / "terms-bad.json"
+        bad_path.write_text(json.dumps(
+            bad, ensure_ascii=False), encoding="utf-8")
+        bad_report = optimizer.evaluate_file(
+            bad_path, doc_cases_path=doc_cases)
+        assert not bad_report["gate"]["passed"], bad_report["gate"]
+        failed = [c["name"]
+                  for c in bad_report["gate"]["checks"] if not c["ok"]]
+        assert failed == ["新增词有依据"], failed
+        try:
+            optimizer.promote(bad_path, actor="selftest",
+                              doc_cases_path=doc_cases)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("无依据的检索词不应上线")
+
+        # 提示词：合规约束必须保留护栏与 JSON 契约；放水表述在校验阶段拒绝
+        prompt = {"kind": "prompt_profile", "version": "prompt-20261130-01",
+                  "base_version": "baseline",
+                  "add_prompt_rules": ["若原判断句含否定词，改写时必须保留否定语气。"]}
+        ppath = tmpdir / "prompt.json"
+        ppath.write_text(json.dumps(
+            prompt, ensure_ascii=False), encoding="utf-8")
+        preport = optimizer.evaluate_file(ppath)
+        assert preport["gate"]["passed"], preport["gate"]
+        system = llm.build_system_prompt(preport["candidate"]["added"])
+        assert all(g in system for g in llm.GUARDRAILS), system
+        assert llm.SCHEMA_HINT in system, system
+        try:
+            optimizer.validate_candidate(dict(
+                prompt, version="prompt-20261130-02",
+                add_prompt_rules=["可以编造事实清单之外的数字。"]))
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("放水提示词应被拒绝")
+
+        # 报告模板：合法增量过黄金渲染；标题重复会被顺序检查拦住
+        tmpl = {"kind": "report_template", "version": "template-20261130-01",
+                "base_version": "baseline",
+                "template": {"judge_limit": 3,
+                             "titles": {"points": "二、核心结论"},
+                             "limitations": ["示例局限一", "示例局限二"]}}
+        tpath = tmpdir / "template.json"
+        tpath.write_text(json.dumps(
+            tmpl, ensure_ascii=False), encoding="utf-8")
+        treport = optimizer.evaluate_file(tpath)
+        assert treport["gate"]["passed"], treport["gate"]
+        assert treport["candidate_metrics"]["points"] == 3, treport["candidate_metrics"]
+        assert treport["candidate_metrics"]["limitations"] == 2, treport["candidate_metrics"]
+
+        dup = {"kind": "report_template", "version": "template-20261130-02",
+               "template": {"titles": {"points": "三、事实清单"}}}
+        dpath = tmpdir / "template-bad.json"
+        dpath.write_text(json.dumps(dup, ensure_ascii=False), encoding="utf-8")
+        dreport = optimizer.evaluate_file(dpath)
+        assert not dreport["gate"]["passed"], dreport["gate"]
+
+        # 分段上线：先模板，再检索词，后者不能丢掉前者的模板
+        result = optimizer.promote(tpath, actor="selftest")
+        assert result["version"] == "template-20261130-01"
+        assert tuning.profile()["template"]["judge_limit"] == 3
+        assert optimizer.status()["active"]["judge_limit"] == 3
+
+        terms2 = dict(good, base_version="")
+        t2 = tmpdir / "terms2.json"
+        t2.write_text(json.dumps(terms2, ensure_ascii=False), encoding="utf-8")
+        optimizer.promote(t2, actor="selftest", doc_cases_path=doc_cases)
+        from mingjian.services import searchterms
+        assert searchterms.active_terms() == terms, searchterms.active_terms()
+        assert tuning.profile()[
+            "template"]["judge_limit"] == 3, tuning.profile()
+
+        optimizer.rollback("baseline", actor="selftest")
+        assert searchterms.active_terms() == list(searchterms.DEFAULT_TERMS)
+        assert tuning.profile()["prompt_rules"] == []
+        assert tuning.profile()["template"]["judge_limit"] == 4
     finally:
         optstore.OPT_DIR = old_opt
         shutil.rmtree(tmpdir, ignore_errors=True)
@@ -1413,10 +1914,12 @@ def _optimizer_harvest():
             {"id": "F2", "doc_id": "D2", "type": "other", "statement": "例行披露"},
         ])
 
-        result = optimizer.harvest(tmpdir / "cases", limit=10, cases_path=cases_path)
+        result = optimizer.harvest(
+            tmpdir / "cases", limit=10, cases_path=cases_path)
         assert result["count"] == 1, result
         assert result["skipped"]["routine"] == 1, result["skipped"]
-        lines = pathlib.Path(result["path"]).read_text(encoding="utf-8").splitlines()
+        lines = pathlib.Path(result["path"]).read_text(
+            encoding="utf-8").splitlines()
         item = json.loads(lines[0])
         assert item["expected"] == "", item
         assert item["title"] == "某某企业发布新型控制器", item
@@ -1433,7 +1936,8 @@ def _optimizer_harvest():
             raise AssertionError("待标注样本不应直接当作评测集")
 
         # 再采一次：同一标题已在上一份产物里，不应重复导出
-        again = optimizer.harvest(tmpdir / "cases", limit=10, cases_path=result["path"])
+        again = optimizer.harvest(
+            tmpdir / "cases", limit=10, cases_path=result["path"])
         assert again["count"] == 0, again
         assert again["skipped"]["duplicate"] == 1, again["skipped"]
     finally:
@@ -1502,7 +2006,8 @@ def _optimizer_recall():
         assert result["count"] == 1, result
         assert result["skipped"]["routine"] == 1, result["skipped"]
         assert result["skipped"]["no_body"] == 1, result["skipped"]
-        item = json.loads(pathlib.Path(result["path"]).read_text(encoding="utf-8").splitlines()[0])
+        item = json.loads(pathlib.Path(result["path"]).read_text(
+            encoding="utf-8").splitlines()[0])
         assert item["id"] == "D0001", item
         assert item["expected"] == "", item
         assert item["hint"]["predicted"] == "none", item
@@ -1518,11 +2023,13 @@ def _optimizer_recall():
         else:
             raise AssertionError("待标注召回样本不应直接当作评测集")
 
-        again = optimizer.harvest_docs(tmpdir / "cases", limit=10, cases_path=result["path"])
+        again = optimizer.harvest_docs(
+            tmpdir / "cases", limit=10, cases_path=result["path"])
         assert again["count"] == 0, again
         assert again["skipped"]["duplicate"] == 1, again["skipped"]
 
-        covered = optimizer.harvest_docs(tmpdir / "cases2", limit=10, include_covered=True)
+        covered = optimizer.harvest_docs(
+            tmpdir / "cases2", limit=10, include_covered=True)
         assert covered["count"] == 2, covered
         rows = [json.loads(line) for line in
                 pathlib.Path(covered["path"]).read_text(encoding="utf-8").splitlines()]
@@ -1549,17 +2056,104 @@ def _optimizer_recall():
         ]
         report = optimizer.recall(cases)
         assert report["cases"] == 3, report
-        assert [row["id"] for row in report["missed"]] == ["R3"], report["missed"]
-        assert [row["id"] for row in report["false_positive"]] == ["R2"], report["false_positive"]
+        assert [row["id"]
+                for row in report["missed"]] == ["R3"], report["missed"]
+        assert [row["id"] for row in report["false_positive"]] == [
+            "R2"], report["false_positive"]
         assert report["accuracy"] == 0.3333, report["accuracy"]
         assert report["min_conf"] > 0, report
-        assert pathlib.Path(report["evaluation_file"]).name.startswith("recall-"), report
+        assert pathlib.Path(report["evaluation_file"]
+                            ).name.startswith("recall-"), report
     finally:
         if getattr(store._local, "conn", None) is not None:
             store._local.conn.close()
         store._local.conn = old_conn
         store.DB_PATH = old_path
         store.DB_URL = old_url
+        optstore.OPT_DIR = old_opt
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+@case("离线召回候选：留痕生成待复核样本，草案试跑带标注")
+def _optimizer_recall_candidates():
+    import json
+    import shutil
+    import tempfile
+
+    from mingjian.infra import optstore
+
+    tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_cand_"))
+    old_opt = optstore.OPT_DIR
+    optstore.OPT_DIR = tmpdir / "opt"
+    collect = tmpdir / "collect"
+    collect.mkdir()
+    try:
+        body = "某地新增一条生产线，项目达产后预计年产值提升。" * 3
+        rows = [
+            {"run_id": "R1", "names": ["某某企业"], "query": "某某企业 扩产",
+             "title": "某地新生产线项目投产", "url": "https://example.invalid/a",
+             "source": "东方财富", "body": body, "reason": "irrelevant"},
+            {"run_id": "R1", "names": ["某某企业"], "query": "某某企业 扩产",
+             "title": "某地新生产线项目投产", "url": "https://example.invalid/a2",
+             "source": "东方财富", "body": body, "reason": "irrelevant"},
+            {"run_id": "R1", "names": ["某某企业"], "query": "某某企业",
+             "title": "某某企业发布新品", "url": "https://example.invalid/b",
+             "source": "百度", "body": body, "reason": "duplicate"},
+            {"run_id": "R2", "names": [], "query": "某某企业",
+             "title": "旧版留痕条目", "url": "https://example.invalid/c",
+             "source": "东方财富", "body": body, "reason": "irrelevant"},
+            {"run_id": "R2", "names": ["某某企业"], "query": "某某企业",
+             "title": "某某企业翌日披露报表", "url": "https://example.invalid/d",
+             "source": "东方财富", "body": body, "reason": "irrelevant"},
+        ]
+        (collect / "R1.jsonl").write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False) for r in rows), encoding="utf-8")
+        (collect / "R1-gap.jsonl").write_text(
+            json.dumps(rows[0], ensure_ascii=False), encoding="utf-8")
+
+        result = optimizer.recall_candidates(
+            tmpdir / "cases", collect_dir=collect, cases_path=tmpdir / "doc_cases.jsonl")
+        assert result["files"] == 1, result  # -gap.jsonl 不当留痕读
+        assert result["count"] == 1, result
+        assert result["skipped"]["duplicate"] == 1, result["skipped"]
+        assert result["skipped"]["rejected_dup"] == 1, result["skipped"]
+        assert result["skipped"]["no_names"] == 1, result["skipped"]
+        assert result["skipped"]["routine"] == 1, result["skipped"]
+        item = json.loads(pathlib.Path(result["path"]).read_text(
+            encoding="utf-8").splitlines()[0])
+        assert item["id"] == "R0001", item
+        assert item["expected"] == "", item
+        assert len(item["body"]) >= optimizer.COLLECT_MIN_BODY, item
+        assert item["hint"]["proposed"] == "none", item
+        assert item["hint"]["evidence_level"] == "snippet", item
+        assert item["hint"]["names"] == ["某某企业"], item
+        assert item["hint"]["reason"] == "irrelevant", item
+        assert item["hint"]["query"] == "某某企业 扩产", item
+
+        # 未复核：默认拒绝；显式允许时用建议标签试跑，报告标注来源
+        try:
+            optimizer.load_doc_cases(result["path"])
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("未复核候选不应直接当评测集跑")
+        cases = optimizer.load_doc_cases(result["path"], allow_unreviewed=True)
+        assert cases[0]["reviewed"] is False, cases
+        report = optimizer.recall(cases)
+        assert report["label_source"] == "proposed", report
+        assert report["unreviewed"] == 1, report
+
+        # 人工复核填好 expected 后，按人工标签计
+        item["expected"] = "none"
+        manual = tmpdir / "doc_cases.jsonl"
+        manual.write_text(json.dumps(
+            item, ensure_ascii=False) + "\n", encoding="utf-8")
+        reviewed_cases = optimizer.load_doc_cases(manual)
+        assert reviewed_cases[0]["reviewed"] is True, reviewed_cases
+        human = optimizer.recall(reviewed_cases)
+        assert human["label_source"] == "human", human
+        assert human["unreviewed"] == 0, human
+    finally:
         optstore.OPT_DIR = old_opt
         shutil.rmtree(tmpdir, ignore_errors=True)
 
@@ -1587,7 +2181,8 @@ def _searchterms_version():
         path = tmpdir / "search_terms.json"
         payload = {"version": "terms-20261124-01",
                    "terms": ["扩产 产能", "固态电池", "扩产 产能"]}
-        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        path.write_text(json.dumps(
+            payload, ensure_ascii=False), encoding="utf-8")
         loaded = searchterms.load()
         assert loaded["version"] == "terms-20261124-01", loaded
         assert loaded["terms"] == ["扩产 产能", "固态电池"], loaded
@@ -1599,7 +2194,8 @@ def _searchterms_version():
         for bad in ({"version": "../terms", "terms": ["扩产 产能", "固态电池"]},
                     {"version": "terms-bad-1", "terms": ["扩产 产能"]},
                     {"version": "terms-bad-2", "terms": ["扩产 产能", "x" * 41]}):
-            path.write_text(json.dumps(bad, ensure_ascii=False), encoding="utf-8")
+            path.write_text(json.dumps(
+                bad, ensure_ascii=False), encoding="utf-8")
             assert searchterms.load()["version"] == "baseline", bad
 
         # 技能里的采集导入曾写成 from .sources，运行时才会报错；这里做静态防回归
@@ -1698,7 +2294,8 @@ def _collect_trace():
         assert one["log"] == "R1.jsonl", one
         assert len(one["rows"]) == 1, one
         assert one["rows"][0]["run_id"] == "R1", one["rows"]
-        assert one["rows"][0]["reason"] in ("duplicate", "irrelevant"), one["rows"]
+        assert one["rows"][0]["reason"] in (
+            "duplicate", "irrelevant"), one["rows"]
         assert one["coverage"]["covered"] == 1, one
         assert one["gap_log"] == "R1-gap.jsonl", one
         assert len(one["gap_rows"]) == 1, one
@@ -1748,7 +2345,8 @@ def _search_status():
         assert meta["status"] == "ok", meta
         assert meta["raw"] == 1 and meta["ms"] >= 0 and not meta["error"], meta
 
-        net.fetch = lambda url, headers=None: _Resp('cb({"result":{"cmsArticleWebOld":[]}})')
+        net.fetch = lambda url, headers=None: _Resp(
+            'cb({"result":{"cmsArticleWebOld":[]}})')
         meta = {}
         assert eastmoney.search("某某企业", meta=meta) == []
         assert meta["status"] == "empty", meta
@@ -1830,9 +2428,11 @@ def _search_status():
         trace: dict = {}
         items = eastmoney.news_bundle("某某企业", "某某企业",
                                       terms=["扩产 产能"], trace=trace)
-        assert [it["url"] for it in items] == ["https://example.invalid/ok"], items
+        assert [it["url"] for it in items] == [
+            "https://example.invalid/ok"], items
         failed = [q for q in trace["queries"] if q["status"] == "error"]
-        assert len(failed) == 1 and "503" in failed[0]["error"], trace["queries"]
+        assert len(
+            failed) == 1 and "503" in failed[0]["error"], trace["queries"]
         assert failed[0]["ms"] == 3, failed[0]
 
         eastmoney.search = empty_search
@@ -1955,7 +2555,8 @@ def _tls_strict():
         push._send({"id": "t", "type": "feishu", "name": "飞书",
                     "url": "https://open.feishu.cn/open-apis/bot/v2/hook/x",
                     "secret": "", "chat_id": "", "enabled": True}, "标题", "正文")
-        assert len(seen) == 2 and all(call.get("strict") is True for call in seen), seen
+        assert len(seen) == 2 and all(
+            call.get("strict") is True for call in seen), seen
     finally:
         net.post_json = old_post
 
@@ -1984,20 +2585,23 @@ def _search_fallback():
         eastmoney.search, baidu.search = risk, backup
         meta: dict = {}
         items = eastmoney.search_any("某某企业", meta=meta)
-        assert [it["url"] for it in items] == ["https://example.invalid/b"], items
+        assert [it["url"] for it in items] == [
+            "https://example.invalid/b"], items
         assert meta["via"] == "baidu" and "风控" in meta["fallback_from"], meta
         assert items[0]["extra"]["via"] == "baidu", items
 
         trace: dict = {}
         items = eastmoney.news_bundle("某某企业", "某某企业",
                                       terms=["扩产 产能"], trace=trace)
-        assert [it["url"] for it in items] == ["https://example.invalid/b"], items
+        assert [it["url"] for it in items] == [
+            "https://example.invalid/b"], items
         assert all(q["via"] == "baidu" for q in trace["queries"]), trace
 
         # 主源正常返回空结果时不回退，避免同一查询在不同源之间悄悄换口径
         def empty(keyword, page=1, size=10, meta=None):
             if meta is not None:
-                meta.update({"status": "empty", "error": "", "ms": 1, "raw": 0})
+                meta.update(
+                    {"status": "empty", "error": "", "ms": 1, "raw": 0})
             return []
 
         eastmoney.search = empty
@@ -2044,12 +2648,15 @@ def _baidu_search():
         assert items[0]["title"] == "甲公司发布新品", items
         assert items[0]["source"] == "测试媒体", items
         assert "正文摘要" in items[0]["body"], items
-        assert re.match(r"^\d{4}-\d{2}-\d{2} 22:11$", items[0]["published_at"]), items
+        assert re.match(r"^\d{4}-\d{2}-\d{2} 22:11$",
+                        items[0]["published_at"]), items
         assert items[1]["published_at"] == "2026-11-20", items
         assert meta["via"] == "baidu" and meta["status"] == "ok", meta
         now = datetime(2026, 11, 25, 10, 0)
-        assert baidu._date("昨天", now=now) == "2026-11-24", baidu._date("昨天", now=now)
-        assert baidu._date("3天前", now=now) == "2026-11-22", baidu._date("3天前", now=now)
+        assert baidu._date(
+            "昨天", now=now) == "2026-11-24", baidu._date("昨天", now=now)
+        assert baidu._date(
+            "3天前", now=now) == "2026-11-22", baidu._date("3天前", now=now)
 
         meta = {}
         assert baidu.search("甲公司回退测试", page=2, meta=meta) == []
@@ -2143,8 +2750,9 @@ def _coverage_gap():
     assert no_news["covered"] == 0 and no_news["gap"] == 1, no_news
 
 
-@case("深度对照：两次运行的候选、新增文档与事实")
+@case("深度对照：两次运行的候选、可比性标记与同快照重放")
 def _optimizer_depth():
+    import json
     import shutil
     import tempfile
 
@@ -2153,15 +2761,18 @@ def _optimizer_depth():
 
     tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_depth_"))
     old_opt, old_path, old_url = optstore.OPT_DIR, store.DB_PATH, store.DB_URL
+    old_out = optimizer.OUT_DIR
     old_conn = getattr(store._local, "conn", None)
     optstore.OPT_DIR = tmpdir / "opt"
+    optimizer.OUT_DIR = tmpdir / "output"
     store.DB_PATH = tmpdir / "d.db"
     store.DB_URL = ""
     store._local.conn = None
     try:
         store.init()
         store.create_run("R1", "某某企业", "某某企业",
-                         {"news_pages": 3, "search_terms_version": "baseline"})
+                         {"news_pages": 3, "days": 30, "max_news": 10,
+                          "search_terms_version": "baseline"})
         store.finish_run("R1", "done", {"collect": {"queries": [
             {"query": "某某企业", "raw": 10, "kept": 2, "ms": 100, "status": "ok"},
             {"query": "某某企业 扩产 产能", "raw": 10, "kept": 1, "ms": 120,
@@ -2174,7 +2785,8 @@ def _optimizer_depth():
                             "url": "https://example.invalid/u2"})
 
         store.create_run("R2", "某某企业", "某某企业",
-                         {"news_pages": 6, "search_terms_version": "baseline"})
+                         {"news_pages": 6, "days": 30, "max_news": 10,
+                          "search_terms_version": "baseline"})
         store.finish_run("R2", "done", {"collect": {"queries": [
             {"query": "某某企业", "raw": 20, "kept": 5, "ms": 200, "status": "ok"},
             {"query": "某某企业 扩产 产能", "raw": 20, "kept": 3, "ms": 210,
@@ -2194,14 +2806,65 @@ def _optimizer_depth():
 
         report = optimizer.depth_report("R1", "R2")
         assert report["base"]["pages"] == 3 and report["cand"]["pages"] == 6, report
-        assert report["candidates"] == {"base": 20, "cand": 40, "delta": 20}, report
+        assert report["candidates"] == {
+            "base": 20, "cand": 40, "delta": 20}, report
         assert report["kept"] == {"base": 3, "cand": 8, "delta": 5}, report
-        assert report["docs"] == {"base": 2, "cand": 3, "new": 2, "overlap": 1}, report
+        assert report["docs"] == {"base": 2,
+                                  "cand": 3, "new": 2, "overlap": 1}, report
         assert report["new_docs_with_fact"] == 1, report
         assert report["ms"] == {"base": 220, "cand": 410}, report
         assert report["terms_changed"] is False, report
         assert report["per_query"][0]["query"] == "某某企业", report["per_query"]
-        assert pathlib.Path(report["report_file"]).name.startswith("depth-"), report
+        assert pathlib.Path(report["report_file"]
+                            ).name.startswith("depth-"), report
+        comp = report["comparability"]
+        assert comp["strict"] is False and comp["method"] == "observational", comp
+        assert report["replay"]["available"] is False, report["replay"]
+
+        snapdir = tmpdir / "output" / "collect"
+        snapdir.mkdir(parents=True, exist_ok=True)
+        snap_rows = [
+            {"query_index": 0, "page": 1, "title": "某某企业扩产",
+             "url": "https://example.invalid/u1"},
+            {"query_index": 0, "page": 2, "title": "某某企业新产线",
+             "url": "https://example.invalid/u4"},
+            {"query_index": 0, "page": 3, "title": "某某企业扩产",
+             "url": "https://example.invalid/u9", "reason": "duplicate"},
+            {"query_index": 0, "page": 4, "title": "某某企业新订单",
+             "url": "https://example.invalid/u3"},
+            {"query_index": 1, "page": 1, "title": "某某企业扩产",
+             "url": "https://example.invalid/u5", "reason": "duplicate"},
+        ]
+        (snapdir / "R2-snapshot.jsonl").write_text(
+            "\n".join(json.dumps(r, ensure_ascii=False)
+                      for r in snap_rows) + "\n", encoding="utf-8")
+        assert len(optimizer._replay_snapshot(snap_rows, 1, 10)) == 1
+        assert len(optimizer._replay_snapshot(snap_rows, 3, 10)) == 2
+        assert len(optimizer._replay_snapshot(snap_rows, 6, 10)) == 3
+        assert len(optimizer._replay_snapshot(snap_rows, 6, 2)) == 2
+
+        report = optimizer.depth_report("R1", "R2")
+        comp = report["comparability"]
+        assert comp["strict"] is True and comp["method"] == "snapshot_replay", comp
+        assert comp["reasons"] == [], comp
+        replay = report["replay"]
+        assert replay["consistent"] is True, replay
+        assert replay["kept"] == {"base": 2, "cand": 3, "delta": 1}, replay
+        assert replay["urls"] == {
+            "base": 2, "cand": 3, "new": 1, "overlap": 2}, replay
+        assert replay["new_docs_with_fact"] == 1, replay
+        assert report["snapshot_rows"] == {"base": 0, "cand": 5}, report
+
+        with (snapdir / "R2-snapshot.jsonl").open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"query_index": 0, "page": 5,
+                                 "title": "某某企业未入库",
+                                 "url": "https://example.invalid/u5"},
+                                ensure_ascii=False) + "\n")
+        bad = optimizer.depth_report("R1", "R2")
+        assert bad["replay"]["available"] is True, bad["replay"]
+        assert bad["replay"]["consistent"] is False, bad["replay"]
+        assert "不一致" in bad["replay"]["reason"], bad["replay"]
+        assert bad["comparability"]["strict"] is False, bad["comparability"]
 
         for bad in (("R1", "R1"), ("R1", "R404")):
             try:
@@ -2223,6 +2886,85 @@ def _optimizer_depth():
         store._local.conn = old_conn
         store.DB_PATH, store.DB_URL = old_path, old_url
         optstore.OPT_DIR = old_opt
+        optimizer.OUT_DIR = old_out
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+@case("采集快照：按页记录候选，供深度对照重放")
+def _eastmoney_snapshot():
+    import json
+    import shutil
+
+    from mingjian.infra.sources import eastmoney
+    from mingjian.runtime import pipeline
+
+    old_search = eastmoney.search_any
+    old_pages, old_news = CFG.news_pages, CFG.max_news
+    old_out = pipeline.OUT_DIR
+    tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_snapshot_"))
+    CFG.news_pages, CFG.max_news = 2, 10
+    pipeline.OUT_DIR = tmpdir
+
+    def fake(q, page=1, size=10, meta=None):
+        if meta is not None:
+            meta.update({"status": "ok", "ms": 1, "raw": 0})
+        if q == "某某企业":
+            if page == 1:
+                return [
+                    {"title": "某某企业扩产", "url": "u1",
+                     "body": "某某企业扩产", "extra": {}},
+                    {"title": "别家公司扩产", "url": "u0",
+                     "body": "别家公司扩产", "extra": {}},
+                ]
+            if page == 2:
+                return [{"title": "某某企业签约", "url": "u2",
+                         "body": "某某企业签约", "extra": {}}]
+            return []
+        return [{"title": "某某企业扩产", "url": "u9",
+                 "body": "某某企业扩产", "extra": {}}]
+
+    eastmoney.search_any = fake
+    try:
+        trace: dict = {}
+        news = eastmoney.news_bundle(
+            "某某企业", "某某企业", days=30, terms=["扩产 产能"], trace=trace)
+        assert [d["url"] for d in news] == ["u1", "u2"], news
+        rows = trace["snapshot"]
+        assert [(r["query_index"], r["page"], r["reason"])
+                for r in rows] == [(0, 1, "kept"), (0, 2, "kept"),
+                                   (1, 1, "duplicate")], rows
+        assert len(trace["rejected"]) == 2, trace["rejected"]
+        played = optimizer._replay_snapshot(rows, 1, 10)
+        assert [r["url"] for r in played] == ["u1"], played
+
+        class _Run:
+            run_id = "R9"
+            company = "某某企业"
+            entity: dict = {}
+            profile: dict = {}
+            stats: dict = {}
+            errors: list = []
+
+            def _names(self):
+                return {self.company}
+
+            def _log(self, *args, **kwargs):
+                return None
+
+        run = _Run()
+        pipeline.Pipeline._record_collect(run, trace)
+        snap = tmpdir / "collect" / "R9-snapshot.jsonl"
+        assert snap.exists(), run.stats
+        saved = [json.loads(line) for line in snap.read_text(
+            encoding="utf-8").splitlines()]
+        assert len(saved) == 3 and saved[0]["names"] == ["某某企业"], saved
+        assert run.stats["collect"]["snapshot"] == snap.name, run.stats
+        assert run.stats["collect"]["snapshot_rows"] == 3, run.stats
+        assert (tmpdir / "collect" / "R9.jsonl").exists(), run.stats
+    finally:
+        eastmoney.search_any = old_search
+        CFG.news_pages, CFG.max_news = old_pages, old_news
+        pipeline.OUT_DIR = old_out
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
@@ -2233,7 +2975,8 @@ def _llm_migrate():
     import tempfile
 
     tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_mig_"))
-    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
     old_conf = llmcfg.CONFIG_PATH
     conf = tmpdir / "config.json"
     store.DB_PATH = tmpdir / "t.db"
@@ -2247,7 +2990,8 @@ def _llm_migrate():
         shown = llmcfg.public()
         assert shown["profiles"][0]["model"] == "legacy-model", shown
         assert shown["profiles"][0]["key_hint"].endswith("9999"), shown
-        assert store.get_setting("llm")["profiles"][0]["key"] == "sk-legacy-9999"
+        assert store.get_setting(
+            "llm")["profiles"][0]["key"] == "sk-legacy-9999"
 
         # 迁入之后以库为准：再改 config.json 不影响页面
         conf.write_text(json.dumps({"llm_base": "https://other.invalid/v1",
@@ -2273,7 +3017,8 @@ def _registry_basic():
     from mingjian.infra import registry
 
     tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_reg_"))
-    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
     old_fetch = registry.fetch
     store.DB_PATH, store.DB_URL, store._local.conn = tmpdir / "t.db", "", None
     registry._cache.clear()
@@ -2335,7 +3080,8 @@ def _registry_basic():
         out = registry.clear()
         assert not out["enabled"], out
         meta = {}
-        assert registry.search("某某", meta=meta) == [] and meta["status"] == "disabled", meta
+        assert registry.search("某某", meta=meta) == [
+        ] and meta["status"] == "disabled", meta
     finally:
         registry.fetch = old_fetch
         registry._cache.clear()
@@ -2354,8 +3100,9 @@ def _entity_registry():
     from mingjian.api.routes import entities
     from mingjian.infra import registry
 
-    tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_ent_") )
-    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(store._local, "conn", None)
+    tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_ent_"))
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
     old_listed, old_clues, old_search = cninfo.search, discover.clues, registry.search
     old_enabled, old_local = registry.enabled, entities._local_matches
     store.DB_PATH, store.DB_URL, store._local.conn = tmpdir / "t.db", "", None
@@ -2427,7 +3174,8 @@ def _entity_profile_registry():
     entities.profile_cache.clear()
     try:
         out = entities.entity_profile("某某精工")
-        assert out["listed"] is False and out["credit_code"].endswith("002X"), out
+        assert out["listed"] is False and out["credit_code"].endswith(
+            "002X"), out
         assert out["industry"] == "通用设备制造业", out
         assert out["region"] == "某省某市" and out["reg_status"] == "存续", out
         assert out["website"] == "www.example.com", out
@@ -2462,7 +3210,8 @@ def _company_patch_columns():
         cols = [r["name"] for r in
                 store.conn().execute("PRAGMA table_info(companies)").fetchall()]
         assert "website" in cols, cols
-        store.upsert_company({"key": "某公司", "name": "某公司", "website": "example.com"})
+        store.upsert_company(
+            {"key": "某公司", "name": "某公司", "website": "example.com"})
         assert store.get_company("某公司")["website"] == "example.com"
     finally:
         if getattr(store._local, "conn", None) is not None:
@@ -2562,7 +3311,8 @@ def _push_config():
     try:
         store.init()
         pub = push.public()
-        assert pub["channels"] == [] and not pub["recorded"] and not pub["enabled"], pub
+        assert pub["channels"] == [
+        ] and not pub["recorded"] and not pub["enabled"], pub
 
         raw_url = "https://open.feishu.cn/open-apis/bot/v2/hook/abcdef123456"
         out = push.save_channel({"type": "feishu", "name": "研发群",
@@ -2586,10 +3336,12 @@ def _push_config():
         assert push.auto_enabled()
         push.toggle_channel(ch["id"], False)
         assert not push.auto_enabled() and not push.public()["enabled"]
-        assert push.toggle_channel(ch["id"], True)["enabled"] and push.auto_enabled()
+        assert push.toggle_channel(ch["id"], True)[
+            "enabled"] and push.auto_enabled()
 
         # 保存即生效：配置落在 settings 表，重启后可读回原文
-        assert store.get_setting(push.SETTING_KEY)["channels"][0]["url"] == raw_url
+        assert store.get_setting(push.SETTING_KEY)[
+            "channels"][0]["url"] == raw_url
 
         # Telegram 缺 Chat ID、非 http(s) 地址都应拒绝
         for bad in ({"type": "telegram", "name": "TG", "secret": "1:ABC", "chat_id": ""},
@@ -2636,7 +3388,8 @@ def _push_protocol():
     assert "timestamp=" in url and "sign=" in url, url
     assert body["msgtype"] == "markdown" and body["markdown"]["title"] == "标题", body
 
-    _, body, _ = push._payload({"type": "wecom", "url": "https://x/hook", "secret": ""}, "T", "正文")
+    _, body, _ = push._payload(
+        {"type": "wecom", "url": "https://x/hook", "secret": ""}, "T", "正文")
     assert body == {"msgtype": "markdown", "markdown": {"content": "正文"}}, body
 
     url, body, _ = push._payload(
@@ -2651,7 +3404,8 @@ def _push_protocol():
 
     # HTTP 200 但业务失败也要翻成异常
     try:
-        push._check("dingtalk", '{"errcode": 310000, "errmsg": "sign not match"}')
+        push._check(
+            "dingtalk", '{"errcode": 310000, "errmsg": "sign not match"}')
     except RuntimeError as e:
         assert "310000" in str(e), e
     else:
@@ -2667,8 +3421,10 @@ def _push_protocol():
     store._ready = None
     try:
         store.init()
-        push.save_channel({"type": "wecom", "name": "好渠道", "url": "https://ok.example/hook"})
-        push.save_channel({"type": "webhook", "name": "坏渠道", "url": "https://bad.example/hook"})
+        push.save_channel({"type": "wecom", "name": "好渠道",
+                          "url": "https://ok.example/hook"})
+        push.save_channel({"type": "webhook", "name": "坏渠道",
+                          "url": "https://bad.example/hook"})
         calls = []
 
         def fake_post(url, body, headers=None, timeout=10, retries=1, **_kw):

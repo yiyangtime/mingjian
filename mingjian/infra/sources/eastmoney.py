@@ -63,7 +63,8 @@ def search(keyword: str, page: int = 1, size: int = 10,
             "pageSize": size, "preTag": "<em>", "postTag": "</em>",
         }},
     }
-    url = f"{SEARCH_API}?cb=cb&param=" + urllib.parse.quote(json.dumps(param, ensure_ascii=False))
+    url = f"{SEARCH_API}?cb=cb&param=" + \
+        urllib.parse.quote(json.dumps(param, ensure_ascii=False))
     stat = {"status": "ok", "error": "", "ms": 0, "raw": 0}
     started = time.perf_counter()
     try:
@@ -192,14 +193,17 @@ def news_bundle(name: str, short: str, days: int = 30,
     后几路按事件类型补采，避免"只搜公司名"漏掉行业政策类信息。
     `terms` 是版本化的检索词；不传时用内置基线。
     `trace` 传入空 dict 时写入采集留痕：每路查询的候选 / 入围 / 重复 /
-    不相关条数，以及被丢弃条目的标题与原因。只记元数据，不存正文。
-    每路先走东方财富；主源失败时回退百度资讯首屏，并在 trace 的 `via`
+    不相关条数，以及被丢弃条目的标题、链接与检索摘要；另记一份只含
+    “通过相关性判断”的候选快照（含重复项，按路 / 页 / 接口顺序），供
+    `optimize depth` 在同一份输入上按页数重放。不存抓取到的正文，
+    摘要只用于离线复核与召回候选；每路先走东方财富；主源失败时回退百度资讯首屏，
     字段标出实际来源。
     """
     queries = queries_for(name, terms)
     if trace is not None:
         trace["queries"] = []
         trace["rejected"] = []
+        trace["snapshot"] = []
 
     seen_title: list[str] = []
     out: list[dict] = []
@@ -227,6 +231,7 @@ def news_bundle(name: str, short: str, days: int = 30,
                 if key in seen_title:
                     stat["duplicate"] += 1
                     _trace_reject(trace, q, it, "duplicate")
+                    _trace_candidate(trace, qi, q, p, it, "duplicate")
                     continue
                 if not _relevant(it, short, name):
                     stat["irrelevant"] += 1
@@ -236,6 +241,7 @@ def news_bundle(name: str, short: str, days: int = 30,
                 stat["kept"] += 1
                 it["extra"]["query"] = q
                 out.append(it)
+                _trace_candidate(trace, qi, q, p, it, "kept")
             if len(out) >= CFG.max_news:
                 break
             if meta.get("via") == "baidu":
@@ -251,16 +257,44 @@ def news_bundle(name: str, short: str, days: int = 30,
     return out[:CFG.max_news]
 
 
-def _trace_reject(trace, query: str, item: dict, reason: str) -> None:
-    """被丢弃条目的轻量留痕：只有标题、链接与拒因，不含正文。"""
+def _trace_candidate(trace, query_index: int, query: str, page: int,
+                     item: dict, reason: str) -> None:
+    """采集快照：记通过相关性判断的候选（含重复项）与它在哪一路、哪一页。
+
+    单条只存分页、去重与追 URL 需要的最小字段；不存正文，快照体积与
+    留痕同量级。`reason` 是运行期判定（kept / duplicate），重放时会按
+    剔除页后的顺序重新去重，不直接沿用。
+    """
     if trace is None:
         return
+    trace.setdefault("snapshot", []).append({
+        "query": query,
+        "query_index": int(query_index),
+        "page": int(page),
+        "title": item.get("title") or "",
+        "url": item.get("url") or "",
+        "source": item.get("source") or "",
+        "published_at": item.get("published_at") or "",
+        "reason": reason,
+    })
+
+
+def _trace_reject(trace, query: str, item: dict, reason: str) -> None:
+    """被丢弃条目的轻量留痕：标题、链接、拒因与检索摘要。
+
+    摘要是搜索接口自带的一段正文（通常几十到几百字），足够离线重跑相关性
+    判断，也能充当召回评测的负样本候选；不存抓取到的正文，避免留痕膨胀。
+    """
+    if trace is None:
+        return
+    body = re.sub(r"\s+", " ", str(item.get("body") or "")).strip()
     trace["rejected"].append({
         "query": query,
         "title": clip(str(item.get("title") or ""), 200),
         "url": item.get("url") or "",
         "source": item.get("source") or "",
         "published_at": item.get("published_at") or "",
+        "body": clip(body, 400),
         "reason": reason,
     })
 

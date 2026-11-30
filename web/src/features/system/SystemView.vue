@@ -5,6 +5,7 @@ import { api } from '../../shared/api'
 import { toast } from '../../shared/composables/toast'
 import SystemStatusCard from './components/SystemStatusCard.vue'
 import ScheduleCard from './components/ScheduleCard.vue'
+import ProvHealthCard from './components/ProvHealthCard.vue'
 import AuditCard from './components/AuditCard.vue'
 import type { AuditRow, SystemInfo } from './types'
 
@@ -67,6 +68,8 @@ function reloadCards(): void {
     <SystemStatusCard :sys="sys" :error="sysErr" @refresh="loadSystem" />
 
     <ScheduleCard @changed="reloadCards" />
+
+    <ProvHealthCard />
 
     <AuditCard
       v-model:q="auditQ" v-model:action="auditAction"

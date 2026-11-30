@@ -10,11 +10,13 @@ from __future__ import annotations
 
 import time
 
+from ..infra import tuning
 from . import extract as EX
 
 ORDER = ["capacity", "order", "price", "product", "performance", "finance",
          "policy", "personality", "personnel", "risk", "other"]
-TYPE_ORDER = ["capacity", "order", "product", "price", "performance", "finance", "policy", "risk", "personnel", "other"]
+TYPE_ORDER = ["capacity", "order", "product", "price",
+              "performance", "finance", "policy", "risk", "personnel", "other"]
 
 CONF_LABEL = [(0.85, "高"), (0.70, "中高"), (0.60, "中"), (0.45, "中低"), (0.0, "低")]
 
@@ -40,22 +42,24 @@ def judgments(facts: list[dict], profile: dict) -> list[dict]:
     def top(t: str, n: int = 3) -> list[dict]:
         return sorted(by_type.get(t, []), key=lambda x: -x["confidence"])[:n]
 
-    cap, order, price = by_type.get("capacity", []), by_type.get("order", []), by_type.get("price", [])
-    perf, fin, pol = by_type.get("performance", []), by_type.get("finance", []), by_type.get("policy", [])
+    cap, order, price = by_type.get("capacity", []), by_type.get(
+        "order", []), by_type.get("price", [])
+    perf, fin, pol = by_type.get("performance", []), by_type.get(
+        "finance", []), by_type.get("policy", [])
     risk = by_type.get("risk", [])
 
     if len(cap) >= 2:
         ids = [f["id"] for f in top("capacity")]
         out.append({
             "text": f"产能端动作明显密集（本期 {len(cap)} 条），且集中在既有基地扩建与项目落地，"
-                    f"说明扩张仍在推进而非收缩。",
+            f"说明扩张仍在推进而非收缩。",
             "citations": ids, "conf": 0.78 if len(cap) >= 3 else 0.66,
         })
     if len(order) >= 2:
         ids = [f["id"] for f in top("order")]
         out.append({
             "text": f"订单与合作事项连续出现（本期 {len(order)} 条），是需求端最直接的验证信号；"
-                    f"但仅凭标题无法判断合同金额对收入的贡献比例。",
+            f"但仅凭标题无法判断合同金额对收入的贡献比例。",
             "citations": ids, "conf": 0.74 if len(order) >= 3 else 0.64,
         })
     if cap and order:
@@ -75,19 +79,19 @@ def judgments(facts: list[dict], profile: dict) -> list[dict]:
         amt = f"（涉及 {f['amount']}）" if f.get("amount") else ""
         out.append({
             "text": f"经营口径信息出现{amt}，可作为判断景气度的硬指标，"
-                    f"但其口径（合并/母公司、累计/单季）需按财务定义确认后才能同比。",
+            f"但其口径（合并/母公司、累计/单季）需按财务定义确认后才能同比。",
             "citations": [f["id"]], "conf": 0.6,
         })
     if fin:
         out.append({
             "text": f"资本运作类事项 {len(fin)} 条，涉及股权或融资安排，"
-                    f"通常领先于产能与研发投入 1—2 个季度。",
+            f"通常领先于产能与研发投入 1—2 个季度。",
             "citations": [f["id"] for f in top("finance")], "conf": 0.66,
         })
     if pol:
         out.append({
             "text": f"出现政策相关事项 {len(pol)} 条，需判断是否可直接对应到可申报项目或补贴口径，"
-                    f"否则只是背景信息，不构成经营影响。",
+            f"否则只是背景信息，不构成经营影响。",
             "citations": [f["id"] for f in top("policy")], "conf": 0.58,
         })
     if risk:
@@ -176,16 +180,19 @@ def gaps(facts: list[dict], docs: list[dict], changes: dict, entity: dict,
     if docs and len(full) / max(len(docs), 1) < 0.4:
         out.append(f"证据等级偏低：{len(full)}/{len(docs)} 份材料取得正文，其余仅有标题或摘要，"
                    f"引用前需回看原文。")
-    img_pdf = [d for d in docs if d.get("evidence_level") == "title" and (d.get("url") or "").lower().endswith(".pdf")]
+    img_pdf = [d for d in docs if d.get("evidence_level") == "title" and (
+        d.get("url") or "").lower().endswith(".pdf")]
     if img_pdf:
-        out.append(f"{len(img_pdf)} 份公告 PDF 为图片型（无文本层），程序无法读取，已保留链接供人工查阅。")
+        out.append(f"{len(img_pdf)} 份公告 PDF 仅有标题（多为图片型，OCR 未取到正文），"
+                   f"已保留链接供人工查阅。")
     conflicts = [f for f in facts if f.get("conflict")]
     if conflicts:
         out.append(f"{len(conflicts)} 条事实存在多源口径冲突（金额或规模不一致），"
                    f"已下调置信度并保留冲突说明，引用前必须核对原文。")
     dropped = dropped_conflicts or []
     if dropped:
-        sample = "；".join(str(f.get("statement") or "")[:40] for f in dropped[:2])
+        sample = "；".join(str(f.get("statement") or "")
+                          [:40] for f in dropped[:2])
         out.append(f"{len(dropped)} 条事实因多源口径冲突且置信度不足 0.45 未进入事实区"
                    f"（{sample}），已保留冲突说明，需人工核对后再引用。")
     if not entity.get("code"):
@@ -196,7 +203,16 @@ def gaps(facts: list[dict], docs: list[dict], changes: dict, entity: dict,
 def render_markdown(*, company: str, entity: dict, profile: dict, quote: dict,
                     facts: list[dict], docs: list[dict], changes: dict,
                     gaps_list: list[str], sug: list[str], judges: list[dict],
-                    run_meta: dict, judge_meta: dict | None = None) -> str:
+                    run_meta: dict, judge_meta: dict | None = None,
+                    template: dict | None = None) -> str:
+    # 模板只改标题、要点条数与已知局限；八个节的结构顺序不可调（见 infra/tuning）
+    if template is None:
+        tpl = tuning.profile()["template"]
+    else:
+        tpl = tuning.merge_template(tuning.default_template(),
+                                    tuning.patch_template(template)) \
+            or tuning.default_template()
+    titles = tpl["titles"]
     ts = run_meta.get("finished_at") or time.strftime("%Y-%m-%d %H:%M")
     L: list[str] = []
     A = L.append
@@ -221,7 +237,7 @@ def render_markdown(*, company: str, entity: dict, profile: dict, quote: dict,
     A("")
 
     # 一、速览
-    A("## 一、公司速览")
+    A(f"## {titles['overview']}")
     A("")
     A("| 项目 | 内容 |")
     A("|---|---|")
@@ -238,10 +254,10 @@ def render_markdown(*, company: str, entity: dict, profile: dict, quote: dict,
     A("")
 
     # 二、要点
-    A("## 二、本期要点")
+    A(f"## {titles['points']}")
     A("")
     if judges:
-        for i, j in enumerate(judges[:4], 1):
+        for i, j in enumerate(judges[:tpl["judge_limit"]], 1):
             cites = "、".join(j["citations"])
             A(f"{i}. {j['text']}（依据 {cites}，置信度 {conf_label(j['conf'])}）")
     else:
@@ -249,7 +265,7 @@ def render_markdown(*, company: str, entity: dict, profile: dict, quote: dict,
     A("")
 
     # 三、事实
-    A("## 三、事实清单")
+    A(f"## {titles['facts']}")
     A("")
     A("> 每条事实挂来源编号，正文中引用请保留编号，便于回查原文。")
     A("")
@@ -262,7 +278,8 @@ def render_markdown(*, company: str, entity: dict, profile: dict, quote: dict,
         A(f"### {EX.LABEL.get(t, t)}")
         A("")
         for f in sorted(groups[t], key=lambda x: -x["confidence"]):
-            badge = f" · 佐证 {f['corroboration']} 源" if f.get("corroboration", 1) > 1 else ""
+            badge = f" · 佐证 {f['corroboration']} 源" if f.get(
+                "corroboration", 1) > 1 else ""
             if f.get("conflict"):
                 badge += f" · 口径冲突 {f['conflict']} 处"
             amt = f" ｜ {f['amount']}" if f.get("amount") else ""
@@ -277,7 +294,7 @@ def render_markdown(*, company: str, entity: dict, profile: dict, quote: dict,
         A("")
 
     # 四、变化
-    A("## 四、变化对比")
+    A(f"## {titles['changes']}")
     A("")
     if not changes.get("has_baseline"):
         A("首次运行，无历史基线。本期全部条目按「首次纳入」处理，不做「新增/升温」判断。")
@@ -304,20 +321,21 @@ def render_markdown(*, company: str, entity: dict, profile: dict, quote: dict,
     A("")
 
     # 五、判断
-    A("## 五、判断")
+    A(f"## {titles['judgments']}")
     A("")
     A("> 判断为推断，不等同事实。每条标注依据的事实编号与置信度，可被单独质疑与推翻。")
     A("")
     for j in judges:
         src = "模型改写（数字与引用已校验）" if j.get("source") == "llm" else "规则生成"
-        cov = f"，表述重合 {j['support']:.0%}" if isinstance(j.get("support"), (int, float)) else ""
+        cov = f"，表述重合 {j['support']:.0%}" if isinstance(
+            j.get("support"), (int, float)) else ""
         A(f"- {j['text']}")
         A(f"  - 依据：{'、'.join(j['citations'])} ｜ 置信度：{conf_label(j['conf'])}（{j['conf']:.2f}）"
           f" ｜ 来源：{src}{cov}")
     A("")
 
     # 六、建议
-    A("## 六、建议动作")
+    A(f"## {titles['actions']}")
     A("")
     if sug:
         for i, s in enumerate(sug, 1):
@@ -327,7 +345,7 @@ def render_markdown(*, company: str, entity: dict, profile: dict, quote: dict,
     A("")
 
     # 七、待验证
-    A("## 七、待验证与数据缺口")
+    A(f"## {titles['gaps']}")
     A("")
     if gaps_list:
         for g in gaps_list:
@@ -337,14 +355,14 @@ def render_markdown(*, company: str, entity: dict, profile: dict, quote: dict,
     A("")
 
     # 八、方法
-    A("## 八、方法与口径")
+    A(f"## {titles['method']}")
     A("")
     A("**证据等级**")
     A("")
     A("| 等级 | 含义 | 置信度基线 |")
     A("|---|---|---|")
     A("| full | 取得原文正文（公告 PDF 文本层 / 资讯正文） | 公告 0.90 / 资讯 0.72 |")
-    A("| snippet / title | 仅有检索摘要或标题（图片型 PDF、正文抓取失败） | 公告 0.70 / 资讯 0.55 |")
+    A("| snippet / title | 仅有检索摘要或标题（图片型 PDF 且 OCR 未取到、正文抓取失败） | 公告 0.70 / 资讯 0.55 |")
     A("| 其它 | 非公告、非资讯材料 | 0.52 |")
     A("")
     A("**置信度构成**：证据等级基线 + 0.04 × 事件判定强度 + 含金额 0.03 + 公告全文长文 0.02"
@@ -353,11 +371,8 @@ def render_markdown(*, company: str, entity: dict, profile: dict, quote: dict,
     A("")
     A("**已知局限**")
     A("")
-    A("- 事实来自公开信息，不含内部经营数据，不能替代财务口径。")
-    A("- 事件分类基于关键词规则，对反讽、否定句（如「并未扩产」）可能误判，需人工抽检。")
-    A("- 多源冲突只比对金额、规模与百分比，「谁更强」这类定性分歧仍需人工判断。")
-    A("- 图片型公告 PDF 无法读取文本，仅保留链接。")
-    A("- 资讯检索受搜索引擎收录与限流影响，同一查询在不同时间可能返回不同集合。")
+    for item in tpl["limitations"]:
+        A(f"- {item}")
     A("")
     A("---")
     A("")

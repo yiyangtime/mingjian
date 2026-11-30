@@ -20,9 +20,12 @@ settings    运行期配置（模型接入等），值为 JSON 原文
 from __future__ import annotations
 
 import json
+import os
 import pathlib
+import socket
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 
 from ..config import DB_PATH, DB_URL
@@ -30,6 +33,9 @@ from . import db as dbmod
 from . import schema as schemadef
 
 _local = threading.local()
+
+# 进程身份：多副本 / 滚动重启时区分“谁在跑”。同一进程内保持不变。
+WORKER_ID = f"{socket.gethostname()}-{os.getpid()}-{uuid.uuid4().hex[:6]}"
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS entities (
@@ -322,7 +328,8 @@ def init(force: bool = False) -> None:
 def upsert_entity(key: str, **fields) -> None:
     ts = now()
     with tx() as c:
-        row = c.execute("SELECT id FROM entities WHERE key=?", (key,)).fetchone()
+        row = c.execute("SELECT id FROM entities WHERE key=?",
+                        (key,)).fetchone()
         if row:
             sets = ", ".join(f"{k}=?" for k in fields)
             c.execute(f"UPDATE entities SET {sets}, updated_at=? WHERE key=?",
@@ -358,7 +365,8 @@ def create_run(run_id: str, entity_key: str, company: str, params: dict) -> None
 def mark_running(run_id: str) -> None:
     """把已有运行重新置为 running（续跑时调用，不重建记录）。"""
     with tx() as c:
-        c.execute("UPDATE runs SET status='running', finished_at=NULL, error=NULL WHERE id=?", (run_id,))
+        c.execute(
+            "UPDATE runs SET status='running', finished_at=NULL, error=NULL WHERE id=?", (run_id,))
 
 
 def reset_run(run_id: str, keep_events: bool = False) -> None:
@@ -379,6 +387,14 @@ def finish_run(run_id: str, status: str, stats: dict | None = None, error: str |
     with tx() as c:
         c.execute("UPDATE runs SET status=?, finished_at=?, stats=?, error=? WHERE id=?",
                   (status, now(), json.dumps(stats or {}, ensure_ascii=False), error, run_id))
+
+
+def interrupt_run(run_id: str, reason: str) -> None:
+    """把无主的运行落成失败；只动 queued/running，避免覆盖刚完成的运行。"""
+    with tx() as c:
+        c.execute("UPDATE runs SET status='failed', finished_at=?, error=? "
+                  "WHERE id=? AND status IN ('queued','running')",
+                  (now(), reason, run_id))
 
 
 def save_judgments(run_id: str, payload: dict) -> None:
@@ -428,23 +444,27 @@ def list_runs(limit: int = 30, offset: int = 0, q: str = "", status: str = ""):
 
 def count_runs(q: str = "", status: str = "") -> int:
     where, args = _run_where(q, status)
-    row = conn().execute(f"SELECT COUNT(*) AS n FROM runs{where}", args).fetchone()
+    row = conn().execute(
+        f"SELECT COUNT(*) AS n FROM runs{where}", args).fetchone()
     return int(row["n"] if row else 0)
 
 
 def reconcile_interrupted_runs() -> int:
-    """服务启动时把上一个进程留下的 queued/running 标成失败。
+    """启动时把无主（进程已不在）的 queued/running 运行标成失败。
 
-    作业队列只在内存里，进程重启后线程已经不在；如果不落一条失败状态，
-    前端会对着一个永远不会前进的 running 一直轮询。
+    作业线程在进程内存里，进程没了就无法推进；但多副本 / 滚动重启时，别的
+    进程可能正在跑，因此只归集租约缺失或已过期的运行，不能一刀切。
     """
+    rows = conn().execute("SELECT id FROM runs WHERE status IN ('queued','running')").fetchall()
+    dead = [str(r["id"]) for r in rows if not lease_alive("run", str(r["id"]))]
+    if not dead:
+        return 0
     with tx() as c:
-        cur = c.execute(
-            "UPDATE runs SET status='failed', finished_at=?, error=? "
-            "WHERE status IN ('queued','running')",
-            (now(), "服务重启，运行被中断；可从断点续跑"),
-        )
-        return cur.rowcount or 0
+        for rid in dead:
+            c.execute(
+                "UPDATE runs SET status='failed', finished_at=?, error=? WHERE id=?",
+                (now(), "服务重启，运行被中断；可从断点续跑", rid))
+    return len(dead)
 
 
 def table_counts() -> dict:
@@ -454,7 +474,8 @@ def table_counts() -> dict:
                  "run_events", "checkpoints", "schedules", "subjects", "memory",
                  "companies", "settings"):
         try:
-            row = conn().execute(f"SELECT COUNT(*) AS n FROM {name}").fetchone()
+            row = conn().execute(
+                f"SELECT COUNT(*) AS n FROM {name}").fetchone()
             out[name] = int(row["n"] if row else 0)
         except Exception:  # noqa: BLE001
             out[name] = 0
@@ -488,8 +509,10 @@ def create_research_task(task: dict) -> None:
             (task["id"], task["template"], task["title"], task["status"],
              json.dumps(task.get("params") or {}, ensure_ascii=False),
              json.dumps(task.get("steps") or [], ensure_ascii=False),
-             json.dumps(task.get("result"), ensure_ascii=False) if task.get("result") is not None else None,
-             task.get("source") or "", task.get("error") or "", task["created_at"],
+             json.dumps(task.get("result"), ensure_ascii=False) if task.get(
+                 "result") is not None else None,
+             task.get("source") or "", task.get(
+                 "error") or "", task["created_at"],
              task.get("finished_at")),
         )
 
@@ -499,7 +522,8 @@ def save_research_task(task: dict) -> None:
         c.execute(
             "UPDATE research_tasks SET status=?, steps=?, result=?, error=?, finished_at=? WHERE id=?",
             (task["status"], json.dumps(task.get("steps") or [], ensure_ascii=False),
-             json.dumps(task.get("result"), ensure_ascii=False) if task.get("result") is not None else None,
+             json.dumps(task.get("result"), ensure_ascii=False) if task.get(
+                 "result") is not None else None,
              task.get("error") or "", task.get("finished_at"), task["id"]),
         )
 
@@ -520,14 +544,19 @@ def list_research_tasks(limit: int = 20):
 
 
 def reconcile_interrupted_research_tasks() -> int:
-    """服务重启后，内存里的研究线程已不在，queued/running 落成失败以便续跑。"""
+    """只归集无主的研究任务；其它副本仍在跑的任务不动，以便滚动重启。"""
+    rows = conn().execute(
+        "SELECT id FROM research_tasks WHERE status IN ('queued','running')").fetchall()
+    dead = [str(r["id"])
+            for r in rows if not lease_alive("research", str(r["id"]))]
+    if not dead:
+        return 0
     with tx() as c:
-        cur = c.execute(
-            "UPDATE research_tasks SET status='failed', finished_at=?, error=? "
-            "WHERE status IN ('queued','running')",
-            (now(), "服务重启，研究任务被中断；可续跑"),
-        )
-        return cur.rowcount or 0
+        for tid in dead:
+            c.execute(
+                "UPDATE research_tasks SET status='failed', finished_at=?, error=? WHERE id=?",
+                (now(), "服务重启，研究任务被中断；可续跑", tid))
+    return len(dead)
 
 
 # ---------------- companies ----------------
@@ -589,6 +618,91 @@ def put_setting(key: str, value) -> None:
                   (key, json.dumps(value, ensure_ascii=False), now()))
 
 
+def drop_setting(key: str) -> None:
+    """删除一条配置；租约、取消信号这类临时键用完即清。"""
+    with tx() as c:
+        c.execute("DELETE FROM settings WHERE key=?", (key,))
+
+
+# ---------------- 跨进程租约与信号 ----------------
+
+
+def acquire_lease(key: str, holder: str, ttl: int = 60) -> bool:
+    """抢占一把以 settings 为载体的租约：同一时刻只有一个持有者。
+
+    通过“读旧值 → 带旧值条件更新”实现比较并交换，SQLite / PostgreSQL / MySQL
+    都能保证只有一个进程把行改成功；过期后允许其它进程接管。
+    """
+    full = f"lease:{key}"
+    deadline = time.time() + max(1, int(ttl))
+    payload = json.dumps(
+        {"holder": holder, "expires_at": deadline}, ensure_ascii=False)
+    for _ in range(3):
+        row = conn().execute("SELECT value FROM settings WHERE key=?", (full,)).fetchone()
+        old = row["value"] if row else None
+        if old is not None:
+            try:
+                cur = json.loads(old) or {}
+            except Exception:
+                cur = {}
+            if cur.get("holder") != holder and float(cur.get("expires_at") or 0) > time.time():
+                return False
+            with tx() as c:
+                res = c.execute(
+                    "UPDATE settings SET value=?, updated_at=? WHERE key=? AND value=?",
+                    (payload, now(), full, old))
+                if int(res.rowcount or 0) == 1:
+                    return True
+            continue
+        try:
+            with tx() as c:
+                c.execute("INSERT INTO settings (key,value,updated_at) VALUES (?,?,?)",
+                          (full, payload, now()))
+            return True
+        except Exception:  # 另一进程刚插入同一把锁，重试
+            continue
+    return False
+
+
+def release_lease(key: str, holder: str) -> None:
+    """主动释放；只有持有者能删，避免误删别人刚接管的租约。"""
+    full = f"lease:{key}"
+    try:
+        if str((get_setting(full) or {}).get("holder") or "") == holder:
+            drop_setting(full)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def touch_lease(kind: str, ident: str, worker: str, ttl: int = 90) -> None:
+    """续约运行 / 研究任务的归属，心跳线程周期性调用。"""
+    put_setting(f"lease:{kind}:{ident}",
+                {"worker": worker, "expires_at": time.time() + max(1, int(ttl))})
+
+
+def lease_alive(kind: str, ident: str) -> bool:
+    """归属是否仍然有效；没有记录或已过期都算无主。"""
+    val = get_setting(f"lease:{kind}:{ident}")
+    return bool(isinstance(val, dict) and float(val.get("expires_at") or 0) > time.time())
+
+
+def drop_lease(kind: str, ident: str) -> None:
+    drop_setting(f"lease:{kind}:{ident}")
+
+
+def request_cancel(ident: str) -> None:
+    """跨进程取消信号：工作进程在步骤边界读取，不能只靠内存集合。"""
+    put_setting(f"cancel:{ident}", time.time())
+
+
+def cancel_requested(ident: str) -> bool:
+    return bool(get_setting(f"cancel:{ident}"))
+
+
+def clear_cancel(ident: str) -> None:
+    drop_setting(f"cancel:{ident}")
+
+
 # ---------------- documents ----------------
 
 _DOC_COLS = ("id", "run_id", "entity_key", "kind", "title", "url", "source",
@@ -611,14 +725,16 @@ def add_documents(docs: list[dict]) -> None:
             c.execute(
                 dbmod.upsert_sql("documents", _DOC_COLS, ("id",), c.dialect),
                 (doc["id"], doc["run_id"], doc["entity_key"], doc["kind"], doc.get("title", ""),
-                 doc.get("url", ""), doc.get("source", ""), doc.get("published_at", ""),
+                 doc.get("url", ""), doc.get(
+                     "source", ""), doc.get("published_at", ""),
                  doc.get("body", ""), doc.get("evidence_level", "title"),
                  doc.get("fetched_at", now()),
                  json.dumps(doc.get("extra") or {}, ensure_ascii=False)))
 
 
 def docs_of_run(run_id: str):
-    rows = conn().execute("SELECT * FROM documents WHERE run_id=? ORDER BY published_at DESC", (run_id,)).fetchall()
+    rows = conn().execute(
+        "SELECT * FROM documents WHERE run_id=? ORDER BY published_at DESC", (run_id,)).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -630,7 +746,8 @@ def clear_documents(run_id: str) -> None:
 # ---------------- facts ----------------
 
 def facts_of_run(run_id: str):
-    rows = conn().execute("SELECT * FROM facts WHERE run_id=? ORDER BY confidence DESC", (run_id,)).fetchall()
+    rows = conn().execute(
+        "SELECT * FROM facts WHERE run_id=? ORDER BY confidence DESC", (run_id,)).fetchall()
     return [dict(r) for r in rows]
 
 
@@ -653,8 +770,10 @@ def save_facts(run_id: str, entity_key: str, facts: list[dict]) -> None:
             c.execute(
                 dbmod.upsert_sql("facts", _FACT_COLS, ("id",), c.dialect),
                 (fid, run_id, entity_key, f.get("doc_id", ""), f.get("type", ""),
-                 f.get("type_label", ""), f.get("statement", ""), f.get("evidence_quote", ""),
-                 f.get("amount", ""), f.get("event_date", ""), f.get("confidence", 0),
+                 f.get("type_label", ""), f.get(
+                     "statement", ""), f.get("evidence_quote", ""),
+                 f.get("amount", ""), f.get(
+                     "event_date", ""), f.get("confidence", 0),
                  f.get("dedupe_key", ""), f.get("corroboration", 1),
                  int(f.get("conflict") or 0), f.get("conflict_note", ""), now()))
 
@@ -697,7 +816,8 @@ def docs_with_fact_state(limit: int = 200, entity_key: str = "",
         where.append("d.entity_key=?")
         args.append(entity_key)
     if only_blind:
-        where.append("NOT EXISTS (SELECT 1 FROM facts f WHERE f.doc_id = d.id)")
+        where.append(
+            "NOT EXISTS (SELECT 1 FROM facts f WHERE f.doc_id = d.id)")
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY d.id DESC LIMIT ?"
@@ -743,7 +863,8 @@ def save_subject(key: str, name: str, data: dict) -> None:
     ts = now()
     blob = json.dumps(data, ensure_ascii=False)
     with tx() as c:
-        row = c.execute("SELECT key FROM subjects WHERE key=?", (key,)).fetchone()
+        row = c.execute("SELECT key FROM subjects WHERE key=?",
+                        (key,)).fetchone()
         if row:
             c.execute("UPDATE subjects SET name=?, data=?, updated_at=? WHERE key=?",
                       (name, blob, ts, key))
@@ -808,7 +929,8 @@ def _audit_where(q: str = "", action: str = "") -> tuple[str, list]:
 def audit_page(limit: int = 50, q: str = "", action: str = ""):
     """审计检索：返回当前页与命中总数，总数不受分页截断影响。"""
     where, args = _audit_where(q, action)
-    row = conn().execute(f"SELECT COUNT(*) AS n FROM audit{where}", args).fetchone()
+    row = conn().execute(
+        f"SELECT COUNT(*) AS n FROM audit{where}", args).fetchone()
     total = int(row["n"] if row else 0)
     rows = conn().execute(
         f"SELECT * FROM audit{where} ORDER BY id DESC LIMIT ?",
@@ -905,7 +1027,8 @@ def upsert_schedule(s: dict):
     params = json.dumps(s.get("params") or {}, ensure_ascii=False)
     spec = json.dumps(s.get("spec") or {}, ensure_ascii=False)
     with tx() as c:
-        row = c.execute("SELECT id FROM schedules WHERE id=?", (s["id"],)).fetchone()
+        row = c.execute("SELECT id FROM schedules WHERE id=?",
+                        (s["id"],)).fetchone()
         if row:
             c.execute("UPDATE schedules SET name=?, kind=?, params=?, spec=?, enabled=?, "
                       "next_run_at=?, updated_at=? WHERE id=?",
@@ -935,6 +1058,18 @@ def set_schedule_next(schedule_id: str, next_run_at: str) -> None:
     with tx() as c:
         c.execute("UPDATE schedules SET next_run_at=?, updated_at=? WHERE id=?",
                   (next_run_at, now(), schedule_id))
+
+
+def claim_schedule(schedule_id: str, expected_next: str, next_run_at: str) -> bool:
+    """原子领取一次到期任务：只有把旧 next_run_at 改成功的一方返回 True。
+
+    调度租约过期交接、或多副本同时 tick 时，靠这条条件更新避免重复触发。
+    """
+    with tx() as c:
+        cur = c.execute(
+            "UPDATE schedules SET next_run_at=?, updated_at=? WHERE id=? AND next_run_at=?",
+            (next_run_at, now(), schedule_id, expected_next))
+        return int(cur.rowcount or 0) == 1
 
 
 def mark_schedule_run(schedule_id: str, run_id: str, mode: str = "scheduled") -> None:

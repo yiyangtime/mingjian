@@ -630,7 +630,7 @@ async function fetchGov(): Promise<void> {
     const d = await api.get<{
       industry?: string; industry_source?: string; province?: string; keywords?: string[]
       logs?: { msg: string; kind?: string }[]; docs?: Partial<PolicyDoc>[]
-      sources?: { level: string; keyword?: string; ok: boolean; got?: number; name: string }[]
+      sources?: { level: string; keyword?: string; ok: boolean; got?: number; name: string; degraded?: boolean }[]
       warnings?: string[]; cached?: boolean; stats?: { ok?: number; partial?: number; failed?: number; fields?: number }
     }>('/api/policy-radar/gov', q)
     const ind = d.industry
@@ -645,7 +645,9 @@ async function fetchGov(): Promise<void> {
       const bad = srcs.filter((s) => !s.ok)
       govLog('通道：' + srcs.map((s) => {
         const tag = s.level + (s.keyword ? `「${s.keyword}」` : '')
-        return `${tag} ${s.ok ? (s.got ? `取到 ${s.got} 条` : '正常·无匹配') : '失败'}`
+        const st = s.ok ? (s.got ? `取到 ${s.got} 条` : '正常·无匹配')
+          : s.degraded ? `不可达·回放缓存 ${s.got || 0} 条` : '失败'
+        return `${tag} ${st}`
       }).join('；'), bad.length ? 'warn' : '')
     }
     ;(d.warnings || []).forEach((w) => govLog(w, 'warn'))

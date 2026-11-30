@@ -14,21 +14,21 @@
 ## 一、为什么默认 SQLite
 
 | 理由 | 具体说明 |
-|---|---|
+| --- | --- |
 | 零配置 | 不装服务、不建库、不配连接串，`python -m mingjian serve` 就能跑 |
 | 单文件备份 | 停服后复制 `data/mingjian.db` 即完整备份，不需要 DBA 参与 |
-| 写入模式匹配 | 单进程多线程、写少读多；WAL + `synchronous=NORMAL` 已够用 |
+| 写入模式匹配 | 写少读多，WAL + `synchronous=NORMAL` 已够用；多进程可用但写入串行 |
 | 可审计 | 十四张表全是普通表，没有存储过程与触发器，`sqlite3` 命令行即可查证 |
 
-代价也要写清楚：**并发写入上限就是单进程**；库大了以后 `VACUUM` 会短暂锁表；
-多实例部署必须换库（见第七节）。
+代价也要写清楚：**SQLite 的并发写入是串行的**，几个 worker 同时落库会排队；
+库大了以后 `VACUUM` 会短暂锁表；副本数多或写入频繁时应换服务端库（见第七节）。
 
 ## 二、切换到 PostgreSQL / MySQL
 
 ### 1. 装驱动
 
 | 目标 | 安装 | 连接串前缀 |
-|---|---|---|
+| --- | --- | --- |
 | PostgreSQL 12+ | `pip install -e ".[postgres]"` | `postgresql://` |
 | MySQL 8.0+ | `pip install -e ".[mysql]"` | `mysql://` |
 | SQLite | 无需安装（标准库） | `sqlite://` |
@@ -87,7 +87,7 @@ python tools/dbcheck.py --url "postgresql://..." --init
 `sql/` 下三份，全部由表结构定义生成，不要手工改：
 
 | 文件 | 目标 | 用法 |
-|---|---|---|
+| --- | --- | --- |
 | `sql/sqlite.sql` | SQLite 3 | `sqlite3 data/mingjian.db < sql/sqlite.sql` |
 | `sql/postgres.sql` | PostgreSQL 12+ | `psql "$DATABASE_URL" -f sql/postgres.sql` |
 | `sql/mysql.sql` | MySQL 8.0+ | `mysql -u USER -p DB < sql/mysql.sql` |
@@ -128,7 +128,7 @@ python tools/dbinit.py --dialect postgres --stdout    # 只看不写
 `infra/db.py`：
 
 | 差异 | SQLite | PostgreSQL | MySQL |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | 占位符 | `?` | `%s`（执行时统一转译，字符串字面量里的 `?` 不动） | 同 PG |
 | 自增主键 | `INTEGER PRIMARY KEY AUTOINCREMENT` | `BIGSERIAL PRIMARY KEY` | `BIGINT AUTO_INCREMENT` |
 | 覆盖写 | `INSERT OR REPLACE` | `ON CONFLICT (...) DO UPDATE` | `REPLACE INTO` |
@@ -152,11 +152,14 @@ python tools/dbinit.py --dialect postgres --stdout    # 只看不写
 
 换句话说：代码路径已就绪，生产可用性要由目标环境的那次自检来证明。
 
-## 七、换库不会解除单进程限制
+## 七、多副本与换库
 
-作业队列、取消信号、调度线程都在进程内存里，定时任务也依赖进程常驻，
-`--workers N` 依旧禁止。换库解决的是「运维统一、备份走 DBA、数据量更大」，
-不是「水平扩展」。
+调度租约、运行归属与取消标记都落在 `settings` 表，`serve --workers N` 或多实例
+共用一个库时，定时任务只由租约持有者触发，同一到期任务不会重复执行。作业线程
+本身不迁移：接单进程崩溃后运行会因租约过期被标为失败，需要人工续跑。
+
+SQLite 能跑多进程，但写入串行；换到 PostgreSQL / MySQL 解决的是「运维统一、
+备份走 DBA、数据量更大、写入并发更高」，不是作业自动迁移。
 
 ## 八、生产建议
 

@@ -12,8 +12,10 @@
 """
 from __future__ import annotations
 
+import os
+import socket
 import threading
-import time
+import uuid
 from datetime import datetime, timedelta
 
 from ..core.log import get as _get_logger
@@ -22,6 +24,11 @@ from . import store
 LOG = _get_logger("scheduler")
 
 WEEKDAY_CN = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+
+# 调度租约：多副本里同一时刻只有一个进程检查到期任务；进程崩掉后最多等 TTL 接管。
+LEASE_KEY = "scheduler"
+LEASE_TTL = 60
+_HOLDER = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:6]}"
 
 # 停机错过的补跑宽限（秒）：每天 6 小时 / 每周 24 小时；延迟超过宽限不补。
 CATCHUP_GRACE = {"daily": 6 * 3600, "weekly": 24 * 3600}
@@ -32,7 +39,8 @@ ON_TIME_SECONDS = 60
 def _late_seconds(now: datetime, next_run_at: str) -> float | None:
     """next_run_at 距现在的秒数；无法解析时返回 None。"""
     try:
-        due = datetime.strptime(str(next_run_at or "").strip(), "%Y-%m-%d %H:%M:%S")
+        due = datetime.strptime(
+            str(next_run_at or "").strip(), "%Y-%m-%d %H:%M:%S")
     except Exception:
         return None
     return (now - due).total_seconds()
@@ -105,13 +113,23 @@ def describe(spec: dict) -> str:
     return f"每{WEEKDAY_CN[int(spec['weekday']) - 1]} {spec['time']}"
 
 
-def tick(handler) -> int:
+def tick(handler, holder: str = "", ttl: int = LEASE_TTL) -> int:
     """检查并触发到期任务，返回本次触发条数（含补跑，不含跳过）。
 
     handler(schedule) 由调用方提供，负责真正入队；返回 run_id。
+    先抢调度租约：多副本同时 tick 时只有一个进程能往下走。即便租约交接
+    出现重叠，逐条领取也用 next_run_at 做条件更新，不会重复触发。
     停机错过的时点按宽限处理：延迟在宽限内只补跑最近一次（handler 收到 _catchup=True），
     超过宽限不补，直接把计划推进到下一次。
     """
+    holder = holder or _HOLDER
+    try:
+        if not store.acquire_lease(LEASE_KEY, holder, ttl):
+            return 0
+    except Exception as e:  # 数据库暂时不可用不应让调度线程退出
+        LOG.warning("调度租约获取失败：%s", e)
+        return 0
+
     now = datetime.now()
     now_text = now.strftime("%Y-%m-%d %H:%M:%S")
     try:
@@ -127,8 +145,10 @@ def tick(handler) -> int:
         freq = str((s.get("spec") or {}).get("freq") or "")
         grace = CATCHUP_GRACE.get(freq, CATCHUP_GRACE["daily"])
         try:
-            # 先推进，再执行：即使 handler 抛错，也不会在同一分钟反复重试
-            store.set_schedule_next(sid, next_run_text(s.get("spec") or {}))
+            # 先领取再执行：条件更新失败说明别的进程已经接手，本进程直接跳过
+            if not store.claim_schedule(sid, str(s.get("next_run_at") or ""),
+                                        next_run_text(s.get("spec") or {})):
+                continue
             if late is None or late > grace:
                 why = ("下次运行时间无法解析，已跳过并恢复计划" if late is None
                        else f"错过 {_fmt_seconds(late)}，超过宽限 {_fmt_seconds(grace)}，跳过补跑")
@@ -154,26 +174,45 @@ def tick(handler) -> int:
 
 _thread: threading.Thread | None = None
 _lock = threading.Lock()
+_stop = threading.Event()
+_holder = _HOLDER
 
 
-def start(handler, interval: int = 20) -> bool:
+def start(handler, interval: int = 20, holder: str = "") -> bool:
     """启动后台调度线程；重复调用不会起第二个线程。"""
-    global _thread
+    global _thread, _holder
     with _lock:
         if _thread is not None and _thread.is_alive():
             return False
+        _stop.clear()
+        _holder = holder or _HOLDER
+        who = _holder
 
         def loop() -> None:
-            while True:
+            while not _stop.is_set():
                 try:
-                    tick(handler)
+                    tick(handler, who)
                 except Exception as e:  # noqa: BLE001
                     LOG.warning("调度循环异常：%s", e)
-                time.sleep(max(5, int(interval)))
+                if _stop.wait(max(5, int(interval))):
+                    break
 
-        _thread = threading.Thread(target=loop, name="mingjian-scheduler", daemon=True)
+        _thread = threading.Thread(
+            target=loop, name="mingjian-scheduler", daemon=True)
         _thread.start()
     return True
+
+
+def stop() -> None:
+    """停止轮询并交出租约，让其它副本立即接管（滚动重启）。"""
+    global _thread
+    with _lock:
+        _stop.set()
+        _thread = None
+    try:
+        store.release_lease(LEASE_KEY, _holder)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def running() -> bool:

@@ -1,4 +1,4 @@
-"""运行治理路由：健康检查、系统信息、审计日志读写。"""
+"""运行治理路由：健康检查、系统信息、省站健康、审计日志读写。"""
 from __future__ import annotations
 
 import platform
@@ -10,6 +10,7 @@ from fastapi import APIRouter, Body, HTTPException
 from ... import __version__
 from ...config import CFG, OUT_DIR, ROOT
 from ...infra import scheduler, store
+from ...services import govpolicy
 from ..deps import START
 
 router = APIRouter(tags=["运行治理"])
@@ -54,6 +55,31 @@ def system_info():
         "limits": {"days": CFG.days, "max_fetch": CFG.max_fetch,
                    "max_facts": CFG.max_facts, "min_fact_conf": CFG.min_fact_conf,
                    "max_companies": CFG.max_companies},
+    }
+
+
+@router.get("/api/governance/prov-health")
+def prov_health():
+    """省级工信主管部门站点可用性：站点名、可达状态、探测时间与失败原因。
+
+    探测结果由政策取数时落盘到 data/prov_health.json；文件缺失时返回空列表，
+    由页面区分「还没有探测记录」与「站点不可用」，不当作服务错误。
+    """
+    snap = govpolicy.health_snapshot() if govpolicy.HEALTH.exists() else {}
+    sites = [
+        {"province": prov, "name": v.get("name") or prov,
+         "available": v.get("available"), "last_try": v.get("last_try") or "",
+         "last_ok": v.get("last_ok") or "", "fails": int(v.get("fails") or 0),
+         "reason": v.get("reason") or ""}
+        for prov, v in snap.items()
+    ]
+    return {
+        "sites": sites, "total": len(govpolicy.PROVINCE_SITES),
+        "probed": sum(1 for s in sites if s["available"] is not None),
+        "ok": sum(1 for s in sites if s["available"] is True),
+        "bad": sum(1 for s in sites if s["available"] is False),
+        "untested": sum(1 for s in sites if s["available"] is None),
+        "checked_at": max((s["last_try"] for s in sites), default=""),
     }
 
 

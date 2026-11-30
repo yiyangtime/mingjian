@@ -3,7 +3,8 @@
 
 设计约束：
   · 一条记忆必须有内容与主题，能回溯到 run_id / doc_id / url 的尽量带上引用；
-  · 检索用字面词命中 + 置信度 + 新鲜度，不引入向量库与外部依赖；
+  · 检索用字面词命中 + 同义词组扩展 + 置信度 + 新鲜度，不引入向量库与外部依赖；
+  · 同义扩展只参与排序，不改写记忆原文与引用，也不改变 kind / scope 过滤口径；
   · 记忆只做「口径与摘要」，不替代事实表；报告里的每条事实仍然只认 documents/facts。
 """
 from __future__ import annotations
@@ -41,6 +42,35 @@ def _tokens(text: str) -> set[str]:
             if not all(ch in _STOP for ch in bg):
                 out.add(bg)
     return out
+
+
+# 同义改写词组：检索时整组扩展，只影响召回排序，不改写记忆原文。
+# 覆盖产业情报里高频的事件与口径说法；新增词条在这里补一行即可。
+_ALIAS_GROUPS: tuple[tuple[str, ...], ...] = (
+    ("扩产", "扩能", "增产", "产能扩张", "扩生产线"),
+    ("中标", "获订单", "签约", "拿下订单", "订单"),
+    ("补贴", "补助", "专项资金", "扶持资金", "奖补"),
+    ("营收", "营业收入", "营业总收入", "销售额"),
+    ("净利", "净利润", "归母净利润", "归母净利"),
+    ("研发", "研发投入", "研发费用", "R&D"),
+    ("产能", "产量", "产线", "生产能力"),
+    ("融资", "定增", "增发", "募资", "募集资金"),
+    ("出海", "海外基地", "境外投资", "海外投产"),
+    ("停产", "减产", "限产", "停工"),
+)
+_ALIAS_OF = {w.lower(): gid for gid, group in enumerate(_ALIAS_GROUPS)
+             for w in group}
+
+
+def _query_terms(query: str) -> dict[str, float]:
+    """检索词 → 权重。字面二元组记 1.0，同义词组扩展记 0.6（低一档，不压过原文命中）。"""
+    terms = {t: 1.0 for t in _tokens(query)}
+    low = (query or "").lower()
+    hit_groups = {gid for w, gid in _ALIAS_OF.items() if w in low}
+    for gid in hit_groups:
+        for w in _ALIAS_GROUPS[gid]:
+            terms.setdefault(w.lower(), 0.6)
+    return terms
 
 
 def _id(scope: str, key: str, kind: str, content: str) -> str:
@@ -96,11 +126,13 @@ def remember(scope: str = "global", key: str = "", content: str = "",
     mid = _id(scope, key, kind, content)
     ts = store.now()
     with store.tx() as c:
-        row = c.execute("SELECT refs, confidence FROM memory WHERE id=?", (mid,)).fetchone()
+        row = c.execute(
+            "SELECT refs, confidence FROM memory WHERE id=?", (mid,)).fetchone()
         if row:
             merged = _merge_refs(row["refs"], refs)
             old_conf = row["confidence"] if row["confidence"] is not None else 0.0
-            conf = max(old_conf, confidence or 0.0) if (row["confidence"] is not None or confidence is not None) else None
+            conf = max(old_conf, confidence or 0.0) if (
+                row["confidence"] is not None or confidence is not None) else None
             c.execute("UPDATE memory SET refs=?, confidence=?, source=?, updated_at=? WHERE id=?",
                       (json.dumps(merged, ensure_ascii=False), conf, source[:120], ts, mid))
         else:
@@ -123,7 +155,7 @@ def get(mid: str) -> dict | None:
 
 def recall(query: str = "", scope: str = "", limit: int = 8,
            kinds: list[str] | None = None) -> list[dict]:
-    """按字面词命中召回；query 为空时按最近更新返回。"""
+    """按字面词 + 同义词组加权召回；query 为空时按最近更新返回。"""
     store.init()
     limit = max(1, min(50, int(limit or 8)))
     where, args = [], []
@@ -141,27 +173,35 @@ def recall(query: str = "", scope: str = "", limit: int = 8,
     sql += " ORDER BY updated_at DESC LIMIT 500"
     rows = [_row(r) for r in store.conn().execute(sql, args).fetchall()]
 
-    q = _tokens(query)
-    if not q:
+    terms = _query_terms(query)
+    if not terms:
         return rows[:limit]
 
     now = time.strftime("%Y-%m-%d %H:%M:%S")
-    cutoff = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(time.time() - 30 * 86400))
+    cutoff = time.strftime("%Y-%m-%d %H:%M:%S",
+                           time.localtime(time.time() - 30 * 86400))
     scored = []
     for r in rows:
-        key, content = (r.get("key") or ""), (r.get("content") or "")
-        score = 0.0
-        for t in q:
-            if t in key.lower():
-                score += 2.0
-            if t in content.lower():
-                score += 1.0 + 0.2 * min(content.lower().count(t), 3)
+        key, content = (r.get("key") or "").lower(
+        ), (r.get("content") or "").lower()
+        score, matched = 0.0, []
+        for t, w in terms.items():
+            part = 0.0
+            if t in key:
+                part += 2.0 * w
+            if t in content:
+                part += (1.0 + 0.2 * min(content.count(t), 3)) * w
+            if part:
+                score += part
+                matched.append((part, t))
         if score <= 0:
             continue
         score += float(r.get("confidence") or 0) * 0.5
         if (r.get("updated_at") or "") >= cutoff:
             score += 0.5
         score += min(int(r.get("hits") or 0), 10) * 0.02
+        r["score"] = round(score, 2)
+        r["match"] = [t for _, t in sorted(matched, reverse=True)[:5]]
         scored.append((score, r))
     scored.sort(key=lambda x: (-x[0], x[1].get("updated_at") or ""))
     hit = [r for _, r in scored[:limit]]
@@ -169,7 +209,8 @@ def recall(query: str = "", scope: str = "", limit: int = 8,
     if hit:
         with store.tx() as c:
             for r in hit:
-                c.execute("UPDATE memory SET hits=hits+1, used_at=? WHERE id=?", (now, r["id"]))
+                c.execute(
+                    "UPDATE memory SET hits=hits+1, used_at=? WHERE id=?", (now, r["id"]))
             for r in hit:
                 r["hits"] = int(r.get("hits") or 0) + 1
                 r["used_at"] = now
@@ -190,15 +231,18 @@ def listing(scope: str = "", kind: str = "", limit: int = 50) -> dict:
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY updated_at DESC LIMIT ?"
-    rows = [_row(r) for r in store.conn().execute(sql, (*args, limit)).fetchall()]
-    total = store.conn().execute("SELECT COUNT(*) AS n FROM memory").fetchone()["n"]
+    rows = [_row(r)
+            for r in store.conn().execute(sql, (*args, limit)).fetchall()]
+    total = store.conn().execute(
+        "SELECT COUNT(*) AS n FROM memory").fetchone()["n"]
     return {"items": rows, "total": int(total), "kinds": list(KINDS)}
 
 
 def forget(mid: str) -> bool:
     store.init()
     with store.tx() as c:
-        cur = c.execute("DELETE FROM memory WHERE id=?", ((mid or "").strip(),))
+        cur = c.execute("DELETE FROM memory WHERE id=?",
+                        ((mid or "").strip(),))
         return cur.rowcount > 0
 
 
@@ -206,7 +250,8 @@ def stats() -> dict:
     store.init()
     rows = store.conn().execute(
         "SELECT kind, COUNT(*) AS n FROM memory GROUP BY kind").fetchall()
-    total = store.conn().execute("SELECT COUNT(*) AS n FROM memory").fetchone()["n"]
+    total = store.conn().execute(
+        "SELECT COUNT(*) AS n FROM memory").fetchone()["n"]
     return {"total": int(total), "by_kind": {r["kind"]: int(r["n"]) for r in rows}}
 
 

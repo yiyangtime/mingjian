@@ -6,7 +6,7 @@
 ## 一、开发环境
 
 | 项 | 要求 |
-|---|---|
+| --- | --- |
 | Python | 3.10+（CI 跑 3.12） |
 | 虚拟环境 | 项目根目录 `.venv`，依赖只装这里，不使用全局 Python |
 | Node | 18+（仅改前端时需要，CI 跑 20） |
@@ -38,19 +38,19 @@ npm run build                     # vue-tsc + 产出 dist，服务端直接托�
 
 ```bash
 ruff check .
-python tools/selftest_all.py      # 74 项断言
+python tools/selftest_all.py      # 83 项断言
 python tools/selftest_arch.py     # 分层边界、路由唯一性与前端体积棘轮
 cd web && npm run build           # 类型检查 + 构建
 ```
 
-四项都过再开 PR。CI 会重复执行同样的命令。
+四项都过再开 PR。CI 会重复执行同样的命令，并在 macOS / Windows 上另跑一遍静态检查、全量自测与架构棘轮。
 
 ## 三、改哪里：分层边界
 
 依赖方向只有一条：`api → runtime → services → infra → core`。
 
 | 你要做的事 | 改哪里 |
-|---|---|
+| --- | --- |
 | 加一个接口 | `mingjian/api/routes/<领域>.py`，并在 `routes/__init__.py` 登记 |
 | 改抽取/判定/归因规则 | `mingjian/services/` |
 | 接一个新数据源 | `mingjian/infra/sources/`，实现取数与归一化，不要在 service 里写 HTTP |

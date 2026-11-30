@@ -1,4 +1,4 @@
-/** 运行治理页的本地契约：服务状态与审计日志，仅本功能域使用。 */
+/** 运行治理页的本地契约：服务状态、审计日志与省站健康，仅本功能域使用。 */
 
 export interface SystemInfo {
   version: string
@@ -28,4 +28,25 @@ export interface AuditRow {
   old_value?: string
   new_value?: string
   reason?: string
+}
+
+export interface ProvSite {
+  province: string
+  name: string
+  /** true=可用，false=不可达，null=还没探测过 */
+  available: boolean | null
+  last_try: string
+  last_ok: string
+  fails: number
+  reason: string
+}
+
+export interface ProvHealth {
+  sites: ProvSite[]
+  total: number
+  probed: number
+  ok: number
+  bad: number
+  untested: number
+  checked_at: string
 }

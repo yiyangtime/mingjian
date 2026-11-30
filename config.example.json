@@ -14,5 +14,9 @@
   "llm_key": "",
   "llm_model": "",
   "llm_timeout": 90.0,
-  "db_url": ""
+  "db_url": "",
+  "ocr_cmd": "",
+  "ocr_lang": "chi_sim+eng",
+  "ocr_timeout": 20.0,
+  "ocr_max_pages": 3
 }

@@ -43,6 +43,8 @@ async def _lifespan(app: FastAPI):
     store.init()
     # 模型配置以库为准：启动时读回生效项（首次会把 config.json 的旧配置迁入）
     llmcfg.bootstrap()
+    # 心跳续约本进程与在跑任务；多副本重启时，别的进程的租约没到期就不会被归集
+    jobs.start_heartbeat()
     # 上次进程留下的 queued/running 已经没有线程在跑，先落成失败，避免前端无限轮询
     stale = store.reconcile_interrupted_runs()
     if stale:
@@ -50,10 +52,12 @@ async def _lifespan(app: FastAPI):
     stale_research = store.reconcile_interrupted_research_tasks()
     if stale_research:
         LOG.warning("已将 %d 个上次中断的研究任务标记为失败（可续跑）", stale_research)
-    # 定时任务只在 serve 进程里跑：CLI 的 sched 命令只管理定义，不常驻
+    # 定时任务只在 serve 进程里跑；多个进程靠数据库租约选出一个
     if scheduler.start(jobs._start_scheduled):
         LOG.info("定时调度线程已启动（每 20 秒检查一次）")
     yield
+    scheduler.stop()
+    jobs.stop_heartbeat()
 
 
 def create_app() -> FastAPI:

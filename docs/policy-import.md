@@ -6,7 +6,7 @@
 ## 一、五种接入方式
 
 | 方式 | 适用格式 | 怎么做 |
-|---|---|---|
+| --- | --- | --- |
 | **A. 按产业自动获取**（推荐） | 官网在线文件 | 打开 `/policy-radar` → 输入公司名 → 点「获取政策与补贴公告」。按主体行业与注册地，在已接入的政策站点检索并抓取，抓回即抽字段并给原文链接 |
 | **B. 目录扫描** | `.pdf` `.docx` `.txt` `.md` `.html` | 文件放 `materials/` → 在 `/policy-radar` 点「重新扫描 materials/」 |
 | **C. 页面内拖入** | 同上 | 在 `/policy-radar` 把文件拖进「材料来源」区域，上传后服务端即时解析 |
@@ -50,8 +50,8 @@ python -m mingjian policy --dir materials --limit 10
    （例如「全文中未出现截止类表述」）。
 2. **区间值不收敛。** 支持标准写成「10%—15%，由各市确定」时，置信度降到 0.61
    并自动转人工复核，不强行取一个数。
-3. **单份失败不阻断批次。** 扫描件因无文本层解析失败只影响那一份，其余正常出结果，
-   进异常清单并给补材料建议。
+3. **单份失败不阻断批次。** 扫描件在没有 OCR 的机器上因无文本层解析失败只影响那一份，
+   其余正常出结果，进异常清单并给补材料建议。
 4. **非公告文本会被判失败。** 会议纪要、合同、内部通知等跑进来会得到
    「未识别到任何关键字段」——这是正确行为，不要为了让它「有结果」而放宽规则。
 5. **人工确认必须留痕。** `/policy-radar` 里改过的每个字段都会写入审计表
@@ -59,8 +59,8 @@ python -m mingjian policy --dir materials --limit 10
 
 ## 五、能力边界
 
-- PDF 需要文本层。**扫描件、图片型 PDF 抽不到内容**（无 OCR），会判失败并提示补
-  300dpi 以上可编辑版本。
+- PDF 优先读文本层；扫描件会自动抽页内图片调本机 tesseract（`MINGJIAN_OCR_CMD` 可指定路径，
+  未装则如实判失败并提示补 300dpi 以上可编辑版本）。表格 PDF 会附上还原后的行列文本。
 - `.doc`（旧版二进制）不支持，需另存为 `.docx`。
 - 复杂合并单元格的表格，字段抽取可能错位，需人工复核。
 - 抽取规则按当前接入站点的政策公告常见表述编写；新增来源或文风差异时
@@ -69,8 +69,8 @@ python -m mingjian policy --dir materials --limit 10
 ## 六、自测
 
 ```bash
-python tools/selftest_policy.py                    # 规则引擎断言（4 个样本）
-python -m mingjian policy --dir tools/selftest_samples
+python tools/selftest_policy.py                    # 规则引擎断言（4 个文本样本）
+python -m mingjian policy --dir tools/selftest_samples   # 另有 PDF 样例：表格能读出行列，但非政策正文仍判无字段
 ```
 
 字段定义、异常分类与审计语义见 [methodology.md](methodology.md)。

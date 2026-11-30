@@ -386,6 +386,16 @@ onMounted(() => {
       </div>
     </section>
 
+    <!-- 尚未取数：给出下一步引导，避免主体区留白 -->
+    <section v-if="!searched && !loading && !loadErr" class="card start-empty">
+      <h2>输入公司名，生成指标专题</h2>
+      <p class="lead">
+        按定期报告指标与主营构成生成专题：先列事实，再下判断、给建议，最后列出待验证与缺口；
+        每条结论都能点回原文。上市公司自动解析代码，非上市企业按名称建档。
+      </p>
+      <p class="tip">指标缓存 30 分钟，数字没变时先确认是否命中缓存。</p>
+    </section>
+
     <!-- 取数失败 -->
     <section v-if="loadErr && !loading" class="card err-start">
       <h2>没有取到「{{ company }}」的数据</h2>
@@ -655,6 +665,12 @@ onMounted(() => {
 .err-start h2 { margin: 0 0 10px; font-size: 15px; color: var(--err); }
 .err-start .lead { margin: 0 0 16px; font-size: 12.5px; color: var(--sub); line-height: 1.9; max-width: 760px; }
 .company-input { min-width: 300px; }
+
+/* 尚未取数 */
+.start-empty { padding: 24px 26px; margin-top: 14px; }
+.start-empty h2 { margin: 0 0 10px; font-size: 15px; }
+.start-empty .lead { margin: 0; font-size: 12.5px; color: var(--sub); line-height: 1.9; max-width: 760px; }
+.start-empty .tip { margin: 12px 0 0; font-size: 11.5px; color: var(--mute); }
 
 /* 专题头 */
 .topic-head { display: flex; gap: 22px; align-items: flex-start; justify-content: space-between; padding: 20px 22px; margin-bottom: 16px; }

@@ -145,10 +145,14 @@ MIIT_SUFFIX = ("通知", "申报", "补贴", "资金")
 
 # ---------------------------------------------------------------- 工具
 
-def _get(url: str, timeout: int = 20) -> bytes:
-    """取页面。https 不通时回落到 http（部分省站只挂了一边，直接放弃太可惜）。"""
+def _get(url: str, timeout: float = 20, retries: int | None = None) -> bytes:
+    """取页面。https 不通时回落到 http（部分省站只挂了一边，直接放弃太可惜）。
+
+    retries 透传给 net.fetch：省站首页探测关掉内部重试，改由站点级两轮兜住，
+    免得「每轮 3 次 × 两个协议 × 20s」把整批取数拖到外层超时。
+    """
     try:
-        return net.fetch(url, headers=HDR, timeout=timeout).content
+        return net.fetch(url, headers=HDR, timeout=timeout, retries=retries).content
     except Exception:
         if url.startswith("https://"):
             alt = "http://" + url[8:]
@@ -156,7 +160,7 @@ def _get(url: str, timeout: int = 20) -> bytes:
             alt = "https://" + url[7:]
         else:
             raise
-        return net.fetch(alt, headers=HDR, timeout=timeout).content
+        return net.fetch(alt, headers=HDR, timeout=timeout, retries=retries).content
 
 
 def _kw_set(industry: str, main_business: str) -> list[str]:
@@ -238,7 +242,8 @@ def _miit_page(query: str, pg: int = 15) -> list[dict]:
     q = urllib.parse.quote(query)
     url = f"{MIIT_SEARCH}?{MIIT_PARAMS}&q={q}&pg={pg}&p=1&sortFields=deploytime"
     d = json.loads(_get(url).decode("utf-8", "ignore"))
-    rows = (((d.get("data") or {}).get("searchResult") or {}).get("dataResults")) or []
+    rows = (((d.get("data") or {}).get("searchResult")
+            or {}).get("dataResults")) or []
 
     out = []
     for r in rows:
@@ -250,7 +255,8 @@ def _miit_page(query: str, pg: int = 15) -> list[dict]:
         if href.startswith("/"):
             href = "https://www.miit.gov.cn" + href
         elif href.startswith("http://www.miit.gov.cn"):
-            href = "https://www.miit.gov.cn" + href[len("http://www.miit.gov.cn"):]
+            href = "https://www.miit.gov.cn" + \
+                href[len("http://www.miit.gov.cn"):]
         ts = x.get("deploytime")
         date = ""
         if ts and str(ts).isdigit():
@@ -285,7 +291,8 @@ def search_miit(keyword: str, keywords: list[str] | None = None,
                 if key in seen:
                     continue
                 seen[key] = 1
-                it["score"] = _score(it["title"], kws) + (1 if "/zwgk/zcwj" in it["url"] else 0)
+                it["score"] = _score(it["title"], kws) + \
+                    (1 if "/zwgk/zcwj" in it["url"] else 0)
                 pool.append(it)
 
     if not errs:
@@ -305,14 +312,116 @@ def search_miit(keyword: str, keywords: list[str] | None = None,
 
 # ---------------------------------------------------------------- 地方：省工信厅
 
+# 站点级重试与降级。
+#   · 省站常见瞬时超时，或只挂了一边协议（https / http 在 _get 里互备），
+#     隔一会儿再来一轮往往就通。两轮 × 单轮 8s ≈ 34s（含停顿），
+#     压在 collect 的 40s 外层预算内；旧实现单 URL 3 次重试 × 两个协议 × 20s，
+#     外层早已判超时，线程却还在占着，整批取数被拖慢两分钟；
+#   · 站点仍不可达时回放最近一次成功候选（默认 7 天内），诊断带 degraded /
+#     cached_at，取数日志与报告能看出「这是缓存，不是本次现抓」。
+PROV_TRIES = 2
+PROV_TIMEOUT = 8.0
+PROV_RETRY_WAIT = 1.2
+
+PROV_CACHE = pathlib.Path(__file__).resolve(
+).parents[2] / "data" / "prov_policy_cache.json"
+PROV_CACHE_HOURS = 24 * 7
+_PROV_CACHE_LOCK = threading.Lock()
+
+
+def _fetch_site(root: str) -> tuple[str, str]:
+    """抓省站首页，失败按站点级重试。返回 (html, 失败原因)；成功时原因留空。"""
+    why = ""
+    for i in range(PROV_TRIES):
+        try:
+            return _get(root, timeout=PROV_TIMEOUT, retries=0).decode("utf-8", "ignore"), ""
+        except Exception as e:
+            why = f"站点不可达（{type(e).__name__}）"
+            if i + 1 < PROV_TRIES:
+                time.sleep(PROV_RETRY_WAIT)
+    return "", why
+
+
+def _prov_cache_save(prov: str, items: list[dict]) -> None:
+    """记下这次成功取到的候选（只存标题 / 链接 / 日期），供不可达时回放。
+
+    空结果也写：上次站点可达但确实没匹配到，就不该在下次故障时
+    回放更早的条目，把旧政策冒充成新结果。
+    """
+    rows = [{"title": it.get("title", ""), "url": it.get("url", ""),
+             "date": it.get("date", "")} for it in items[:8] if it.get("url")]
+    with _PROV_CACHE_LOCK:
+        try:
+            PROV_CACHE.parent.mkdir(parents=True, exist_ok=True)
+            data = {}
+            if PROV_CACHE.exists():
+                try:
+                    data = json.loads(PROV_CACHE.read_text(encoding="utf-8"))
+                except Exception:
+                    data = {}
+            data[prov] = {"at": time.time(), "items": rows}
+            PROV_CACHE.write_text(json.dumps(data, ensure_ascii=False, indent=1),
+                                  encoding="utf-8")
+        except Exception:
+            pass
+
+
+def _prov_cache_replay(prov: str, keywords: list[str],
+                       limit: int) -> tuple[list[dict], str]:
+    """回放最近一次成功候选，按当前检索词重新打分。
+
+    只认 `PROV_CACHE_HOURS` 内的记录：陈旧政策宁可不出，也不冒充本次取数。
+    返回 (条目, 缓存时间)；没有可用缓存时返回 ([], "")。
+    """
+    with _PROV_CACHE_LOCK:
+        try:
+            data = json.loads(PROV_CACHE.read_text(
+                encoding="utf-8")) if PROV_CACHE.exists() else {}
+        except Exception:
+            data = {}
+    rec = data.get(prov) or {}
+    rows = rec.get("items") or []
+    try:
+        at = float(rec.get("at") or 0)
+    except (TypeError, ValueError):
+        at = 0
+    if not isinstance(rows, list):
+        return [], ""
+    if not rows or not at or time.time() - at > PROV_CACHE_HOURS * 3600:
+        return [], ""
+    org = PROVINCE_SITES.get(prov, ("", prov))[1]
+    pool = [{"title": r.get("title", ""), "url": r.get("url", ""),
+             "date": r.get("date", ""), "source": org, "level": "地方",
+             "province": prov, "cached": True,
+             "score": _score(r.get("title", ""), keywords)}
+            for r in rows if isinstance(r, dict) and r.get("title") and r.get("url")]
+    pool = [x for x in pool if x["score"] >= 2]
+    if not pool:
+        return [], ""
+    pool.sort(key=lambda x: x["date"] or "", reverse=True)
+    pool.sort(key=lambda x: -x["score"])
+    return pool[:limit], time.strftime("%Y-%m-%d %H:%M", time.localtime(at))
+
+
 def list_province(prov: str, keywords: list[str],
                   limit: int = 6) -> tuple[list[dict], dict]:
     """抓省厅门户的政策类链接，并在落盘里记一次健康状态。
 
     返回 (条目, 诊断)。站点打不开时 diag.ok=False 并写明原因——
     不能再把“站点不可达”当成“该省没有相关政策”返回空列表。
+    站点仍不可达时回放最近一次成功候选，诊断里带 degraded / cached_at，
+    取数日志据此标注「这是缓存，不是本次现抓」。
     """
     items, diag = _list_province_raw(prov, keywords, limit)
+    if diag.get("ok"):
+        _prov_cache_save(prov, items)
+    else:
+        replay, at = _prov_cache_replay(prov, keywords, limit)
+        if replay:
+            items = replay
+            diag["degraded"] = True
+            diag["cached_at"] = at
+            diag["reason"] = f"{diag.get('reason', '')}；已回放 {at} 的缓存（{len(replay)} 条）"
     _health_update(prov, bool(diag.get("ok")), diag.get("reason", ""))
     return items, diag
 
@@ -323,12 +432,12 @@ def _list_province_raw(prov: str, keywords: list[str],
     if not site:
         return [], {"ok": False, "scanned": 0, "reason": f"未收录「{prov}」工信厅站点，需人工投料"}
     root, org = site
-    try:
-        html = _get(root).decode("utf-8", "ignore")
-    except Exception as e:
-        return [], {"ok": False, "scanned": 0, "reason": f"站点不可达（{type(e).__name__}）"}
+    html, why = _fetch_site(root)
+    if not html:
+        return [], {"ok": False, "scanned": 0, "reason": why}
 
-    anchors = re.findall(r'<a[^>]+href="([^"#]+)"[^>]*>\s*([^<]{8,90}?)\s*</a>', html)
+    anchors = re.findall(
+        r'<a[^>]+href="([^"#]+)"[^>]*>\s*([^<]{8,90}?)\s*</a>', html)
     pool, seen = [], set()
     for href, title in anchors:
         title = re.sub(r"\s+", "", title)
@@ -415,7 +524,8 @@ def collect(company: str, *, industry: str = "", main_business: str = "",
 
     with ThreadPoolExecutor(max_workers=4) as ex:
         cent_futs = {ex.submit(search_miit, kw, kws, 5): kw for kw in central_kw}
-        loc_fut = ex.submit(list_province, prov, kws, max_local * 2) if prov else None
+        loc_fut = ex.submit(list_province, prov, kws,
+                            max_local * 2) if prov else None
 
         for f, kw in cent_futs.items():
             try:
@@ -439,13 +549,18 @@ def collect(company: str, *, industry: str = "", main_business: str = "",
             items.extend(got)
             sources.append({"level": "地方", "name": PROVINCE_SITES.get(prov, ("", prov))[1],
                             "keyword": "", "ok": dg["ok"], "got": len(got),
+                            "degraded": bool(dg.get("degraded")),
                             "reason": dg.get("reason", "")})
             if not dg["ok"]:
                 warnings.append(f"{prov}工信厅未取到：{dg.get('reason', '')}")
-                log(f"{prov}工信厅取数失败：{dg.get('reason', '')}", "warn")
+                if dg.get("degraded"):
+                    log(f"{prov}工信厅站点不可达，已回放 {dg.get('cached_at')} 的缓存结果（{len(got)} 条）", "warn")
+                else:
+                    log(f"{prov}工信厅取数失败：{dg.get('reason', '')}", "warn")
             elif not got:
                 # 站点通但没匹配到——这也是结论，必须让人看见，不能静默当"没有政策"
-                warnings.append(f"{prov}工信厅站点可访问，但{dg.get('reason') or '未匹配到本产业政策'}")
+                warnings.append(
+                    f"{prov}工信厅站点可访问，但{dg.get('reason') or '未匹配到本产业政策'}")
 
     # 去重 + 截断
     seen, picked = set(), []
@@ -491,7 +606,8 @@ def collect(company: str, *, industry: str = "", main_business: str = "",
 
 # ---------------------------------------------------------------- 省站健康状态
 
-HEALTH = pathlib.Path(__file__).resolve().parents[2] / "data" / "prov_health.json"
+HEALTH = pathlib.Path(__file__).resolve(
+).parents[2] / "data" / "prov_health.json"
 # 多个省份是并发探测的，读-改-写必须串行，否则后写的会覆盖先写的
 _HEALTH_LOCK = threading.Lock()
 
@@ -503,7 +619,7 @@ def _health_update(prov: str, ok: bool, reason: str = "") -> None:
     注意 ok 表示“站点是否可访问”，与“是否匹配到政策”是两件事：
     站点正常但没匹配到，仍然是可用站点。
     """
-    if not prov:
+    if not prov or prov not in PROVINCE_SITES:
         return
     with _HEALTH_LOCK:
         try:
@@ -526,7 +642,8 @@ def _health_update(prov: str, ok: bool, reason: str = "") -> None:
                 rec["last_fail"] = now
                 rec["fails"] = int(rec.get("fails") or 0) + 1
             data[prov] = rec
-            HEALTH.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+            HEALTH.write_text(json.dumps(
+                data, ensure_ascii=False, indent=1), encoding="utf-8")
         except Exception:
             pass
 
@@ -534,7 +651,8 @@ def _health_update(prov: str, ok: bool, reason: str = "") -> None:
 def health_snapshot() -> dict:
     """各省站点状态。available=None 表示还没探测过，不要当成不可用。"""
     try:
-        data = json.loads(HEALTH.read_text(encoding="utf-8")) if HEALTH.exists() else {}
+        data = json.loads(HEALTH.read_text(encoding="utf-8")
+                          ) if HEALTH.exists() else {}
     except Exception:
         data = {}
     out = {}
@@ -573,8 +691,10 @@ def save_cache(result: dict, hours: int = 24) -> None:
                 data = json.loads(CACHE.read_text(encoding="utf-8"))
             except Exception:
                 data = {}
-        data[result.get("company") or "-"] = {"at": time.time(), "result": result}
-        CACHE.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        data[result.get("company")
+             or "-"] = {"at": time.time(), "result": result}
+        CACHE.write_text(json.dumps(
+            data, ensure_ascii=False), encoding="utf-8")
     except Exception:
         pass
 

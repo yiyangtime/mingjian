@@ -42,7 +42,8 @@ ORG_RE = re.compile(r"[\u4e00-\u9fa5]{2,16}?(?:" + ORG_SUFFIX + ")")
 NOISE = ["各地级以上市", "各地级市", "各设区市", "各省辖市", "各市（州）", "各市、州、直管市",
          "各市、县（市、区）", "各县（市、区）", "各区县", "各市州", "各市人民政府",
          "各", "市", "省", "县", "区", "州", "盟", "旗", "地"]
-DATE_RE = re.compile(r"(20\d{2})\s*[年\.\-\/]\s*(\d{1,2})\s*[月\.\-\/]\s*(\d{1,2})\s*日?")
+DATE_RE = re.compile(
+    r"(20\d{2})\s*[年\.\-\/]\s*(\d{1,2})\s*[月\.\-\/]\s*(\d{1,2})\s*日?")
 
 SUPPORTED = (".pdf", ".docx", ".txt", ".md", ".html", ".htm")
 
@@ -133,12 +134,12 @@ def _read_docx(data: bytes) -> str:
 
 
 def _read_pdf(data: bytes) -> tuple[list[str], str]:
-    """PDF 走自解析（ToUnicode CMap）。图片型 PDF 会返回空文本并如实标注。"""
+    """PDF 走自解析；扫描件尝试 OCR，表格附行列文本。"""
     from ..core import pdftext
-    text = pdftext.extract_text(data)
-    if text.strip():
-        return [text], "自解析（ToUnicode）"
-    return [""], "未取到文本层（疑似扫描件）"
+    doc = pdftext.read_document(data)
+    if doc["ok"]:
+        return [doc["text"]], doc["note"]
+    return [""], doc["note"]
 
 
 def read_bytes(name: str, data: bytes) -> tuple[list[str], str]:
@@ -181,7 +182,8 @@ def clean_org(name: str) -> str:
     n = re.sub(r"^.{0,6}?(?:寄送至|报送至|提交至|送至|发至|抄送|递交至|递送至|邮寄至"
                r"|寄送|报送|提交|发送|邮寄|联系|咨询)", "", n)
     for _ in range(6):
-        hit = next((x for x in NOISE if n.startswith(x) and len(n) - len(x) >= 4), None)
+        hit = next((x for x in NOISE if n.startswith(x)
+                   and len(n) - len(x) >= 4), None)
         if not hit:
             break
         n = n[len(hit):]
@@ -225,7 +227,8 @@ def pick_issuer(text: str):
 
 
 def pick_docno(text: str):
-    m = re.search(r"([\u4e00-\u9fa5]{2,10})?\s*[〔\[【(（]\s*(20\d{2})\s*[〕\]】)）]\s*第?\s*(\d{1,4})\s*号", text)
+    m = re.search(
+        r"([\u4e00-\u9fa5]{2,10})?\s*[〔\[【(（]\s*(20\d{2})\s*[〕\]】)）]\s*第?\s*(\d{1,4})\s*号", text)
     if m:
         pre = clean_org(m.group(1)) if m.group(1) else ""
         return {"val": "%s〔%s〕%s号" % (pre, m.group(2), m.group(3)),
@@ -241,7 +244,8 @@ def find_dates(text: str):
     for m in DATE_RE.finditer(text):
         y, mo, d = int(m.group(1)), int(m.group(2)), int(m.group(3))
         if 1 <= mo <= 12 and 1 <= d <= 31:
-            out.append({"iso": "%04d-%02d-%02d" % (y, mo, d), "raw": m.group(0), "at": m.start()})
+            out.append({"iso": "%04d-%02d-%02d" %
+                       (y, mo, d), "raw": m.group(0), "at": m.start()})
     return out
 
 
@@ -358,13 +362,15 @@ def pick_support(text: str):
         m = re.search(r".{0,45}(?:万元|亿元|%|％|百分之).{0,25}", val)
         if m:
             val = m.group(0)
-    vague = bool(re.search(r"另行|由各|各市确定|具体比例|区间|\d+\s*[%％]\s*[—\-~至]\s*\d+\s*[%％]", val))
+    vague = bool(
+        re.search(r"另行|由各|各市确定|具体比例|区间|\d+\s*[%％]\s*[—\-~至]\s*\d+\s*[%％]", val))
     return {"val": val.strip(), "ev": best, "score": 0.62 if vague else 0.88, "vague": vague}
 
 
 def pick_deadline(text: str):
     lst = sents(text)
-    KW = re.compile(r"截止|截至|申报时间|申报时限|申报期限|报送时间|时间安排|受理截止|前完成|前提交|前报送|前申报|前将|不晚于")
+    KW = re.compile(
+        r"截止|截至|申报时间|申报时限|申报期限|报送时间|时间安排|受理截止|前完成|前提交|前报送|前申报|前将|不晚于")
     hits = [i for i, (s, _) in enumerate(lst) if KW.search(s)]
     if not hits:
         return {"miss": "全文中未出现“截止/申报时间”类表述"}
@@ -409,7 +415,7 @@ def parse_text(name: str, text: str, *, pages: list[str] | None = None,
 
     if len(re.sub(r"\s", "", text)) < 60:
         doc.update({"status": "failed", "conf": 0,
-                    "issue": "未取得有效文本（%s），未做任何字段推测" % note,
+                    "issue": "；".join(["未取得有效文本", note, "未做任何字段推测"]),
                     "page": page_text or text or "［无文本内容］", "pageLabel": "第 1 页"})
         return doc
 
@@ -498,7 +504,8 @@ def scan_dir(dirpath: str | pathlib.Path) -> tuple[list[dict], list[str]]:
     docs, skipped = [], []
     for i, f in enumerate(files, 1):
         try:
-            docs.append(parse_bytes(f.name, f.read_bytes(), doc_id="D%02d" % i))
+            docs.append(parse_bytes(
+                f.name, f.read_bytes(), doc_id="D%02d" % i))
         except Exception as e:
             skipped.append(f"{f.name}：{type(e).__name__}: {e}")
     return docs, skipped
@@ -509,7 +516,8 @@ def stats(docs: list[dict]) -> dict:
     partial = sum(1 for d in docs if d.get("status") == "partial")
     failed = sum(1 for d in docs if d.get("status") == "failed")
     fields = sum(1 for d in docs for k, _ in FIELDS if d["f"].get(k))
-    locatable = sum(1 for d in docs for k, _ in FIELDS if d["f"].get(k) and d["hl"].get(k))
+    locatable = sum(1 for d in docs for k,
+                    _ in FIELDS if d["f"].get(k) and d["hl"].get(k))
     confs = [d["conf"] for d in docs if d.get("status") != "failed"]
     return {
         "docs": len(docs), "ok": ok, "partial": partial, "failed": failed,
