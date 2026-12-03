@@ -7,9 +7,9 @@ from __future__ import annotations
 
 from fastapi import FastAPI
 
-from . import agents, competitors, entities, metrics, policies, runs, schedules, settings, system
+from . import agents, auth, competitors, entities, metrics, policies, runs, schedules, settings, system
 
-_MODULES = (system, runs, entities, policies, metrics, agents, competitors, schedules, settings)
+_MODULES = (system, runs, entities, policies, metrics, agents, competitors, schedules, settings, auth)
 
 
 def register_all(app: FastAPI) -> None:

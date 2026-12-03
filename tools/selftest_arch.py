@@ -227,6 +227,7 @@ def check_import_targets() -> None:
 # 新视图必须在这里登记预算，否则视为未受控代码。
 VIEW_BUDGET = {
     "agent/AgentView.vue": 500,
+    "auth/LoginView.vue": 200,
     "company/CompanyView.vue": 1245,
     "competitor/CompetitorView.vue": 1245,
     "metrics/MetricsView.vue": 890,

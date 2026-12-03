@@ -89,21 +89,43 @@ def list_runs(limit: int = 20, offset: int = 0, q: str = "", status: str = ""):
             "limit": limit, "offset": offset}
 
 
-@router.get("/api/company/report/{rid}")
-def get_report(rid: str):
-    rid = rid.replace(".md", "")
+def _report_markdown(rid: str) -> str:
+    """报告正文：优先落盘文件，进程重启后内存结果已丢失时仍能导出。"""
     md = jobs._report_path(rid)
     if md.exists():
-        return Response(
-            md.read_bytes(), media_type="text/markdown; charset=utf-8",
-            headers={"Content-Disposition": f'attachment; filename="{rid}.md"'},
-        )
+        return md.read_text(encoding="utf-8")
     with jobs._LOCK:
         job = jobs._JOBS.get(rid)
     if job and job.get("result"):
-        return Response(job["result"]["report"].encode("utf-8"),
-                        media_type="text/markdown; charset=utf-8")
+        return str(job["result"].get("report") or "")
+    return ""
+
+
+@router.get("/api/company/report/{rid}")
+def get_report(rid: str):
+    rid = rid.replace(".md", "")
+    md = _report_markdown(rid)
+    if md:
+        return Response(
+            md.encode("utf-8"), media_type="text/markdown; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{rid}.md"'},
+        )
     raise HTTPException(404, "报告不存在")
+
+
+@router.get("/api/company/report/{rid}/docx")
+def get_report_docx(rid: str):
+    """Word 导出：把成稿 Markdown 转成 docx（标题/表格/列表保留结构）。"""
+    rid = rid.replace(".docx", "")
+    md = _report_markdown(rid)
+    if not md:
+        raise HTTPException(404, "报告不存在")
+    data = R.render_docx(md)
+    return Response(
+        data,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        headers={"Content-Disposition": f'attachment; filename="report_{rid}.docx"'},
+    )
 
 
 @router.get("/api/company/facts/{rid}")

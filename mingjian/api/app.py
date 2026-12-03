@@ -16,10 +16,12 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .. import __version__
-from ..config import ROOT
+from ..config import CFG, ROOT
+from ..core import identity
 from ..core.log import get as _get_logger
 from ..infra import llmcfg, scheduler, store
 from ..runtime import jobs
+from ..services import auth as authsvc
 from .routes import register_all
 
 LOG = _get_logger("api")
@@ -35,6 +37,7 @@ TAGS = [
     {"name": "研究助理", "description": "技能注册表执行、跨运行记忆读写与沉淀"},
     {"name": "运行治理", "description": "健康检查、系统信息、审计日志、定时任务与调度状态"},
     {"name": "接入中心", "description": "模型、工商数据源与报告推送配置、启用切换与连接测试"},
+    {"name": "登录与权限", "description": "登录 / 退出、会话状态与用户管理（只读 / 分析师 / 管理员）"},
 ]
 
 
@@ -43,6 +46,15 @@ async def _lifespan(app: FastAPI):
     store.init()
     # 模型配置以库为准：启动时读回生效项（首次会把 config.json 的旧配置迁入）
     llmcfg.bootstrap()
+    # 登录开启时：清掉过期会话；库里还没有用户则建管理员，口令只写日志一次
+    if CFG.auth_enabled:
+        store.purge_expired_sessions(store.now())
+        boot = authsvc.bootstrap()
+        if boot and boot["default"]:
+            LOG.warning("已创建管理员 %s，初始口令 %s —— 登录后请立即修改",
+                        boot["username"], boot["password"])
+        elif boot:
+            LOG.info("已创建管理员 %s（口令来自 MINGJIAN_ADMIN_PASSWORD）", boot["username"])
     # 心跳续约本进程与在跑任务；多副本重启时，别的进程的租约没到期就不会被归集
     jobs.start_heartbeat()
     # 上次进程留下的 queued/running 已经没有线程在跑，先落成失败，避免前端无限轮询
@@ -73,6 +85,31 @@ def create_app() -> FastAPI:
     )
 
     # ---------- 统一响应与错误 ----------
+
+    @app.middleware("http")
+    async def _auth(request: Request, call_next):
+        """登录与角色拦截：只盖 /api/，静态页与登录页照常打开。"""
+        if not CFG.auth_enabled or not request.url.path.startswith("/api/"):
+            return await call_next(request)
+        need = authsvc.required_role(request.method, request.url.path)
+        if need is None:
+            return await call_next(request)
+        token = authsvc.token_of(request.cookies.get(authsvc.COOKIE_NAME) or "",
+                                 request.headers.get("authorization") or "")
+        user = authsvc.resolve(token) if token else None
+        if not user:
+            return JSONResponse({"error": "未登录或登录已过期"}, status_code=401,
+                                headers={"WWW-Authenticate": "Bearer"})
+        if not authsvc.role_at_least(user.get("role") or "", need):
+            label = authsvc.ROLE_LABELS.get(need, need)
+            return JSONResponse(
+                {"error": f"权限不足：该操作需要{label}及以上角色"}, status_code=403)
+        # 审计署名随登录用户走，路由里的 add_audit 不必逐个传 actor
+        token_ctx = identity.set_actor(user.get("name") or user.get("username") or "")
+        try:
+            return await call_next(request)
+        finally:
+            identity.reset_actor(token_ctx)
 
     @app.middleware("http")
     async def _access_log(request: Request, call_next):

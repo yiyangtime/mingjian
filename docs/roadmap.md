@@ -21,6 +21,33 @@
 - 验收：自测覆盖零材料转等待（检查点停在第 2 步且无报告）、补链接后全文入库并抽到事实、
   无材料直接续跑成稿、jobs 层落 `waiting_input` 不记失败；前端轮询新增等待态与补料面板（已达成）。
 
+### P1 Word 导出与 Excel 批量导入（已完成）
+
+- 已完成（2026-12-03）：Markdown 成稿可导出 Word：`GET /api/company/report/<run_id>/docx`
+  用标准库（zipfile + WordprocessingML）渲染，分节标题、要点、引用、表格与分隔线保留，
+  空成稿也返回合法包，不引入新的 Python 依赖；企业洞察页报告区新增 Word 导出入口。
+  E5-F05 的 PPT 结构化材料尚未实现，待甲方模板与版式确认后再做。
+- 已完成（2026-12-03）：政策导入接受 `.xlsx`——按工作表逐行拆成政策记录，表头与单元格
+  配对成「字段：值」后走同一套抽取；共享字符串、富文本与日期样式（1899-12-30 纪元）
+  都能读；单表最多 200 条，单列或只有表头时回退为整表一份；页面接受类型、`materials/`
+  扫描与服务端白名单同步。
+- 验收：自测覆盖 docx 包结构 / 标题表格 / 空成稿、xlsx 行拆分与日期还原（已达成）。
+
+### P1 登录与权限（已完成，简化版）
+
+- 已完成（2026-12-03）：`users` / `sessions` 两表（口令 PBKDF2-SHA256 加盐，会话只存
+  令牌 SHA-256，12 小时过期）；viewer / analyst / admin 三级角色，鉴权中间件按
+  「公开接口 → 读 viewer → 写 analyst → 用户管理与接入配置 admin」拦截，HttpOnly cookie
+  与 `Authorization: Bearer` 双支持；首次启动无用户时建 admin（口令取
+  `MINGJIAN_ADMIN_PASSWORD`，未配置用内置默认值并写启动日志），`MINGJIAN_AUTH=0` 可关。
+- 已完成（2026-12-03）：登录页与路由守卫（401 回跳 `/login`）、页头用户菜单、接入中心
+  「用户与权限」卡片（新增 / 编辑 / 停用 / 删除 / 重置口令，禁止自删与移除最后一个
+  启用管理员）；审计署名改为登录身份（ContextVar 传递，后台线程回退「业务用户」）。
+- 现状：只做用户级角色 + 写操作审计；E8-F03 要求的数据源级与任务级授权未实现，
+  单点登录（LDAP / OAuth / 门户）也未接入，账号由管理员在页面维护。
+- 验收：自测覆盖口令摘要、登录 / 退出、过期会话清理、角色门槛、停用与删号、管理员
+  保护；HTTP 冒烟覆盖 401 / 403 / 429 与 cookie 属性（已达成）。
+
 ### P1 图片型 PDF 与表格抽取（已完成）
 
 - 现状（改前）：没有 OCR，图片型 PDF 只保留链接供人工查阅（`pdftext.py`）；表格型 PDF 退化为数字串。
@@ -72,7 +99,7 @@
 - 现状（改前）：两次运行的时间窗与新闻流不同，候选增量不一定来自翻页加深，只能看边际、不能当因果；`--pages` 也只加深首路公司名查询。
 - 已完成（2026-11-30）：采集时把通过相关性判断的候选（含重复项，按路 / 页 / 接口顺序）另存 `output/collect/<run_id>-snapshot.jsonl`，统计新增 `collect.snapshot` / `snapshot_rows`；报告以候选快照为固定输入，按基准页数与候选页数分别重做分页、去重与条数截断，得出严格的入选与新增文档增量，并校验重放 URL 集合与候选运行一致。
 - 已完成（2026-11-30）：`optimize depth` 输出可比性标记（同一公司、页数加深、检索词同版本、回溯天数一致、同快照重放可用）；全部满足才为 `strict` / `snapshot_replay`，否则为 `observational` 并逐条给出未满足原因，快照与运行文档对不上时降级并标注差异条数。
-- 验收：`optimize depth` 输出可比性标记（已达成）；自测覆盖快照按页记录、页数 / 条数重放、一致与不一致两条降级路径，共 85 项。
+- 验收：`optimize depth` 输出可比性标记（已达成）；自测覆盖快照按页记录、页数 / 条数重放、一致与不一致两条降级路径，共 88 项。
 
 ### P3 多进程与滚动重启（已完成）
 
@@ -80,7 +107,7 @@
 - 已完成（2026-11-30）：定时调度改为数据库租约（`settings`，60 秒过期，进程退出主动交出），到期任务再用 `next_run_at` 条件更新领取；两个真实进程共用同一 SQLite 库验证，同一到期任务只触发一次。
 - 已完成（2026-11-30）：运行与研究任务写入 90 秒归属租约并由心跳线程续约；启动归集与轮询只把无主任务标为失败，滚动重启时别的副本在跑的任务不受影响；取消信号落库跨进程生效。
 - 已完成（2026-11-30）：新增 `serve --workers N`，多 worker 以工厂字符串启动，各自建 app、心跳与调度租约；工作进程崩溃后作业不自动迁移，仍需人工续跑。
-- 验收：两个 serve / 两个真实进程同时运行，定时任务只触发一次（已达成，自测 85 项含租约、原子领取与归属归集）。
+- 验收：两个 serve / 两个真实进程同时运行，定时任务只触发一次（已达成，自测 88 项含租约、原子领取与归属归集）。
 
 ### P3 政府站点可用性（已完成）
 
@@ -97,7 +124,7 @@
 
 - 现状（改前）：日常验证以 Windows 为主；macOS / Linux 只有 CI 冒烟。
 - 已完成（2026-11-30）：CI 新增 `backend-cross` 矩阵，`macos-latest` 与 `windows-latest` 各跑一遍
-  `ruff`、`selftest_all.py`（85 项）与 `selftest_arch.py`，Windows 统一 `PYTHONIOENCODING=utf-8`；
+  `ruff`、`selftest_all.py`（88 项）与 `selftest_arch.py`，Windows 统一 `PYTHONIOENCODING=utf-8`；
   ubuntu 继续保留 Python 3.10 / 3.12 双版本与数据库初始化、自检门禁。
 - 验收：三平台定期跑同一套自测（已达成）；浏览器冒烟仍只在 ubuntu 执行，前端构建跨平台未单独覆盖。
 
@@ -123,7 +150,7 @@ cd web && npm ci && npm run build && cd ..
 
 | 路径 | 内容 | 是否必需 |
 | --- | --- | --- |
-| `data/mingjian.db`（含 `-wal` / `-shm`） | 全部业务数据：实体、档案、文档、事实、运行与留痕、审计、定时任务、研究任务、记忆，以及 `settings` 表（模型 `llm`、推送 `push`、政策批次 `policy_last_batch`） | 必需 |
+| `data/mingjian.db`（含 `-wal` / `-shm`） | 全部业务数据：实体、档案、文档、事实、运行与留痕、审计、定时任务、研究任务、记忆、用户与会话，以及 `settings` 表（模型 `llm`、推送 `push`、政策批次 `policy_last_batch`） | 必需 |
 | `data/govpolicy.json` | 政策雷达缓存 | 建议 |
 | `data/prov_health.json` | 省级站点健康 | 建议 |
 | `data/prov_policy_cache.json` | 省站最近成功候选（不可达时回放用） | 可选 |
@@ -138,12 +165,15 @@ cd web && npm ci && npm run build && cd ..
 
 ```bash
 python -m mingjian db --counts        # 各表行数
-python tools/dbinit.py --check        # 14 表 / 23 索引与 schema 一致
-python tools/selftest_all.py          # 85 项断言
+python tools/dbinit.py --check        # 16 表 / 27 索引与 schema 一致
+python tools/selftest_all.py          # 88 项断言
 python -m mingjian serve --no-open    # 或 docker compose up -d
 ```
 
-- 打开 `http://127.0.0.1:8765` 与 `/api/governance/health`，依次冒烟七个页面。
+- 打开 `http://127.0.0.1:8765` 与 `/api/governance/health`，先登录再依次冒烟七个页面。
+- 登录默认开启：旧库首次在新版本启动时会自动补建 `users` / `sessions` 并创建管理员
+  `admin`，口令取 `MINGJIAN_ADMIN_PASSWORD`（未配置用内置默认值，见启动日志）；
+  用户列表随库恢复，重置口令会作废该用户全部会话。
 - 治理页确认定时任务、审计与最近运行随库恢复；停机期间错过的时点按宽限补跑（每天任务 6 小时 / 每周任务 24 小时内只补最近一次，超过宽限跳过并恢复下一次计划）。
 - 接入中心确认模型与推送渠道仍在（均存 `settings` 表）；旧库启动时自动补列，无需手工迁移 SQL。
 - 可选：用 `MINGJIAN_DB_URL` 切换 MySQL / PostgreSQL，见 `docs/database.md`。

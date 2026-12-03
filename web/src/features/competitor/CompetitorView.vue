@@ -706,22 +706,18 @@ function downloadMd(): void {
   download(result.value.report || '', `竞品追踪报告_${runId.value || 'run'}.md`, 'text/markdown;charset=utf-8')
 }
 
-/* 导出 Word：用 Word 能打开的 HTML 封装，避免引入 docx 依赖 */
-function downloadWord(): void {
-  if (!result.value) return
-  const body = renderMd(result.value.report || '')
-  const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office"
-    xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">
-    <head><meta charset="utf-8"><title>竞品追踪报告</title>
-    <style>
-      body { font-family: "Microsoft YaHei", "SimSun", serif; font-size: 11pt; line-height: 1.8; }
-      h1 { font-size: 18pt; } h2 { font-size: 14pt; margin-top: 18pt; }
-      h3 { font-size: 12pt; } table { border-collapse: collapse; width: 100%; }
-      th, td { border: 1px solid #999; padding: 5px 8px; font-size: 9.5pt; }
-      th { background: #F2F2F2; } blockquote { color: #555; border-left: 3px solid #ccc; padding-left: 10px; }
-    </style></head><body>${body}</body></html>`
-  download('\ufeff' + html, `竞品追踪报告_${runId.value || 'run'}.doc`, 'application/msword;charset=utf-8')
-  toast('已导出 Word，可直接在 Word 中打开继续编辑')
+/* 导出 Word：服务端把报告转成 docx，标题/表格/列表结构完整，可直接交付 */
+async function downloadWord(): Promise<void> {
+  if (!runId.value) return
+  try {
+    const got = await api.download(
+      `/api/company/report/${runId.value}/docx`,
+      `竞品追踪报告_${runId.value}.docx`
+    )
+    toast(`已导出 ${got}`)
+  } catch (e) {
+    toast('导出失败：' + (e as Error).message)
+  }
 }
 
 /* 导出事实表：逐条事实 + 来源链接，供业务方核对 */

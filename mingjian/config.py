@@ -69,6 +69,13 @@ class Config:
     # 记忆召回（可选模型增强）：字面零命中时用模型扩展近义说法；无模型自动跳过
     memory_expand: bool = True
 
+    # 登录与权限（默认开启）。首次启动无用户时自动建管理员 admin，
+    # 初始口令取 MINGJIAN_ADMIN_PASSWORD，未配置则用内置默认值并写入启动日志。
+    # 内网演示或纯本机使用可用 MINGJIAN_AUTH=0 关闭。
+    auth_enabled: bool = True
+    auth_session_hours: int = 12
+    auth_cookie_secure: bool = False   # 上 HTTPS 后置 1，cookie 只走加密连接
+
     # 数据库（可选）。留空则使用 data/mingjian.db；支持 sqlite / postgresql / mysql
     db_url: str = ""
 
@@ -115,6 +122,11 @@ def load() -> Config:
         "LLM_BASE": ("llm_base", str),
         "LLM_KEY": ("llm_key", str),
         "LLM_MODEL": ("llm_model", str),
+        "AUTH": ("auth_enabled",
+                 lambda v: v.strip().lower() not in ("0", "false", "no", "off")),
+        "AUTH_SESSION_HOURS": ("auth_session_hours", int),
+        "AUTH_COOKIE_SECURE": ("auth_cookie_secure",
+                               lambda v: v.strip().lower() not in ("0", "false", "no", "off")),
         "DB_URL": ("db_url", str),
         "MEMORY_EXPAND": ("memory_expand",
                           lambda v: v.strip().lower() not in ("0", "false", "no", "off")),

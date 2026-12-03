@@ -129,9 +129,12 @@ def parse_policy(data: dict | None = Body(default=None)):
             skipped.append(f"{name}：超过 40MB，未解析")
             continue
         try:
-            docs.append(policy.parse_bytes(name, raw, doc_id="D%02d" % i))
+            docs.extend(policy.parse_file(name, raw))
         except Exception as e:
             skipped.append(f"{name}：{type(e).__name__}: {e}")
+    if len(docs) > 400:
+        skipped.append(f"共解析 {len(docs)} 条，仅保留前 400 条")
+        docs = docs[:400]
     for i, d in enumerate(docs, 1):
         d["id"] = "D%02d" % i
     store.add_audit("policy", "-", "parse", f"{len(docs)} 份",

@@ -14,6 +14,8 @@ schedules   定时任务定义（每天/每周，由 serve 进程执行）
 subjects    非上市主体自述档案（我方基线，标注为企业自述）
 memory      跨运行记忆（事实摘要、判断口径、偏好），带引用与命中计数
 settings    运行期配置（模型接入等），值为 JSON 原文
+users       登录用户（角色：只读 / 分析师 / 管理员），口令只存摘要
+sessions    登录会话（只存令牌摘要与过期时间，cookie 里才是原文）
 
 关键约束：facts 必须挂 doc_id，documents 必须留 url。没有来源的事实不入库。
 """
@@ -29,6 +31,7 @@ import uuid
 from contextlib import contextmanager
 
 from ..config import DB_PATH, DB_URL
+from ..core import identity
 from . import db as dbmod
 from . import schema as schemadef
 
@@ -223,6 +226,27 @@ CREATE TABLE IF NOT EXISTS research_tasks (
   finished_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_research_created ON research_tasks(created_at);
+
+CREATE TABLE IF NOT EXISTS users (
+  id TEXT PRIMARY KEY,           -- U + 12 位十六进制
+  username TEXT NOT NULL UNIQUE,
+  name TEXT,                     -- 展示名，审计里记这个
+  role TEXT NOT NULL DEFAULT 'analyst',   -- viewer / analyst / admin
+  password_hash TEXT NOT NULL,   -- pbkdf2_sha256$迭代次数$盐$摘要
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  last_login_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,           -- 令牌的 SHA-256，不存原文
+  user_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  user_agent TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_session_user ON sessions(user_id);
 """
 
 
@@ -472,7 +496,7 @@ def table_counts() -> dict:
     out = {}
     for name in ("entities", "runs", "documents", "facts", "snapshots", "audit",
                  "run_events", "checkpoints", "schedules", "subjects", "memory",
-                 "companies", "settings"):
+                 "companies", "settings", "users", "sessions"):
         try:
             row = conn().execute(
                 f"SELECT COUNT(*) AS n FROM {name}").fetchone()
@@ -622,6 +646,97 @@ def drop_setting(key: str) -> None:
     """删除一条配置；租约、取消信号这类临时键用完即清。"""
     with tx() as c:
         c.execute("DELETE FROM settings WHERE key=?", (key,))
+
+
+# ---------------- users / sessions ----------------
+
+
+def count_users() -> int:
+    row = conn().execute("SELECT COUNT(*) AS n FROM users").fetchone()
+    return int(row["n"] if row else 0)
+
+
+def count_admins() -> int:
+    """启用的管理员数；降级/停用/删除前用它保证系统里至少还有一个管理员。"""
+    row = conn().execute(
+        "SELECT COUNT(*) AS n FROM users WHERE role='admin' AND enabled=1").fetchone()
+    return int(row["n"] if row else 0)
+
+
+def create_user(user: dict) -> None:
+    ts = now()
+    with tx() as c:
+        c.execute(
+            "INSERT INTO users (id,username,name,role,password_hash,enabled,created_at,updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (user["id"], user["username"], user.get("name") or user["username"],
+             user.get("role") or "analyst", user["password_hash"],
+             1 if user.get("enabled", True) else 0, ts, ts))
+
+
+def get_user(username: str):
+    row = conn().execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+    return dict(row) if row else None
+
+
+def get_user_by_id(uid: str):
+    row = conn().execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
+    return dict(row) if row else None
+
+
+def list_users():
+    rows = conn().execute(
+        "SELECT * FROM users ORDER BY created_at, username").fetchall()
+    return [dict(r) for r in rows]
+
+
+def update_user(uid: str, **fields) -> None:
+    allowed = ("name", "role", "enabled", "password_hash")
+    pairs = {k: v for k, v in fields.items() if k in allowed}
+    if not pairs:
+        return
+    sets = ", ".join(f"{k}=?" for k in pairs)
+    with tx() as c:
+        c.execute(f"UPDATE users SET {sets}, updated_at=? WHERE id=?",
+                  (*pairs.values(), now(), uid))
+
+
+def delete_user(uid: str) -> None:
+    """删用户连带删会话，避免删号后旧 cookie 还能用到自然过期。"""
+    with tx() as c:
+        c.execute("DELETE FROM users WHERE id=?", (uid,))
+        c.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+
+
+def touch_login(uid: str) -> None:
+    with tx() as c:
+        c.execute("UPDATE users SET last_login_at=? WHERE id=?", (now(), uid))
+
+
+def create_session(sid: str, uid: str, expires_at: str, user_agent: str = "") -> None:
+    with tx() as c:
+        c.execute("INSERT INTO sessions (id,user_id,created_at,expires_at,user_agent) "
+                  "VALUES (?,?,?,?,?)", (sid, uid, now(), expires_at, user_agent))
+
+
+def get_session(sid: str):
+    row = conn().execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
+    return dict(row) if row else None
+
+
+def delete_session(sid: str) -> None:
+    with tx() as c:
+        c.execute("DELETE FROM sessions WHERE id=?", (sid,))
+
+
+def delete_user_sessions(uid: str) -> None:
+    with tx() as c:
+        c.execute("DELETE FROM sessions WHERE user_id=?", (uid,))
+
+
+def purge_expired_sessions(now_text: str) -> None:
+    with tx() as c:
+        c.execute("DELETE FROM sessions WHERE expires_at<=?", (now_text,))
 
 
 # ---------------- 跨进程租约与信号 ----------------
@@ -896,7 +1011,9 @@ def list_subjects(limit: int = 50):
 # ---------------- audit ----------------
 
 def add_audit(entity_key: str, run_id: str, action: str, target: str,
-              old_value: str = "", new_value: str = "", reason: str = "", actor: str = "业务用户") -> None:
+              old_value: str = "", new_value: str = "", reason: str = "", actor: str = "") -> None:
+    # 登录态优先：请求上下文里有人，就以登录用户署名；后台线程没有上下文，回退到显式传入
+    actor = identity.actor() or actor or "业务用户"
     with tx() as c:
         c.execute("INSERT INTO audit (entity_key,run_id,ts,actor,action,target,old_value,new_value,reason) "
                   "VALUES (?,?,?,?,?,?,?,?,?)",

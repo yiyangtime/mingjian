@@ -805,10 +805,10 @@ onBeforeUnmount(() => {
         </div>
         <div class="dropzone" :class="{ over: dragOver }" @click="fileInput?.click()">
           <div class="dz-ico">＋</div>
-          <div class="dz-t">拖入文件或点击选择</div>
+          <div class="dz-t">拖入文件或点击选择（PDF / Word / Excel / 文本）</div>
           <input
             ref="fileInput" type="file" multiple hidden
-            accept=".pdf,.docx,.txt,.md,.markdown,.html,.htm" @change="onPick"
+            accept=".pdf,.docx,.xlsx,.txt,.md,.markdown,.html,.htm" @change="onPick"
           >
         </div>
         <div class="dz-alt">

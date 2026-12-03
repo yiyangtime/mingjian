@@ -189,3 +189,24 @@ CREATE TABLE IF NOT EXISTS `settings` (
   `value` LONGTEXT NOT NULL,
   `updated_at` VARCHAR(255) NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS `users` (
+  `id` VARCHAR(255) PRIMARY KEY,
+  `username` VARCHAR(64) NOT NULL UNIQUE,
+  `name` VARCHAR(255),
+  `role` VARCHAR(255) NOT NULL DEFAULT 'analyst',
+  `password_hash` TEXT NOT NULL,
+  `enabled` INT NOT NULL DEFAULT 1,
+  `created_at` VARCHAR(255) NOT NULL,
+  `updated_at` VARCHAR(255) NOT NULL,
+  `last_login_at` VARCHAR(255)
+);
+
+CREATE TABLE IF NOT EXISTS `sessions` (
+  `id` VARCHAR(255) PRIMARY KEY,
+  `user_id` VARCHAR(255) NOT NULL,
+  `created_at` VARCHAR(255) NOT NULL,
+  `expires_at` VARCHAR(255) NOT NULL,
+  `user_agent` TEXT,
+  KEY `idx_session_user` (`user_id`)
+);

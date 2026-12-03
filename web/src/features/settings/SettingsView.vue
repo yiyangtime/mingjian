@@ -6,7 +6,9 @@ import { api } from '../../shared/api'
 import { toast } from '../../shared/composables/toast'
 import { confirmAsk } from '../../shared/composables/confirm'
 import { DEFAULT_ACTOR, actorName, setActorName } from '../../shared/composables/identity'
+import { session } from '../../shared/api/session'
 import ModelProfilesCard from './components/ModelProfilesCard.vue'
+import UserCard from './components/UserCard.vue'
 import RegistryCard from './components/RegistryCard.vue'
 import PushCard from './components/PushCard.vue'
 import type { LlmConfig, Profile, Provider, TestResp } from './types'
@@ -242,7 +244,9 @@ onMounted(() => {
   <AppHeader :badge="badgeText" />
 
   <div class="wrap">
-    <section class="card who">
+    <UserCard v-if="session.enabled.value" />
+
+    <section v-if="!session.enabled.value" class="card who">
       <div class="who-l">
         <div class="who-k">操作人署名</div>
       </div>

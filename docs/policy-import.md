@@ -8,13 +8,14 @@
 | 方式 | 适用格式 | 怎么做 |
 | --- | --- | --- |
 | **A. 按产业自动获取**（推荐） | 官网在线文件 | 打开 `/policy-radar` → 输入公司名 → 点「获取政策与补贴公告」。按主体行业与注册地，在已接入的政策站点检索并抓取，抓回即抽字段并给原文链接 |
-| **B. 目录扫描** | `.pdf` `.docx` `.txt` `.md` `.html` | 文件放 `materials/` → 在 `/policy-radar` 点「重新扫描 materials/」 |
+| **B. 目录扫描** | `.pdf` `.docx` `.txt` `.md` `.html` `.xlsx` | 文件放 `materials/` → 在 `/policy-radar` 点「重新扫描 materials/」 |
 | **C. 页面内拖入** | 同上 | 在 `/policy-radar` 把文件拖进「材料来源」区域，上传后服务端即时解析 |
 | **D. 粘贴全文** | 任意（含扫描件的识别结果） | `/policy-radar` 点「粘贴全文解析」，粘贴正文后解析 |
 | **E. 命令行** | 同上 | `python -m mingjian policy --dir materials --csv output/policy.csv`，或 `python -m mingjian gov 某某企业` |
 
 B—E 走同一个解析模块 `mingjian/services/policy.py`；A 先取回官网原文，再交给同一模块解析。
-五种方式的结果口径一致。
+五种方式的结果口径一致。`.xlsx` 按工作表逐行拆成多条政策记录（详见第五节），
+其余格式一份文件一条。
 
 ## 二、目录约定
 
@@ -61,6 +62,9 @@ python -m mingjian policy --dir materials --limit 10
 
 - PDF 优先读文本层；扫描件会自动抽页内图片调本机 tesseract（`MINGJIAN_OCR_CMD` 可指定路径，
   未装则如实判失败并提示补 300dpi 以上可编辑版本）。表格 PDF 会附上还原后的行列文本。
+- `.xlsx` 按工作表逐行拆：首行作表头，每个数据行拆成一条政策记录，单元格与表头
+  配对成「字段：值」后走同一套抽取；共享字符串、富文本与日期样式（序列号按
+  1899-12-30 纪元还原）都能读；单表最多 200 条，单列或只有表头时回退为整表一份。
 - `.doc`（旧版二进制）不支持，需另存为 `.docx`。
 - 复杂合并单元格的表格，字段抽取可能错位，需人工复核。
 - 抽取规则按当前接入站点的政策公告常见表述编写；新增来源或文风差异时
@@ -72,5 +76,7 @@ python -m mingjian policy --dir materials --limit 10
 python tools/selftest_policy.py                    # 规则引擎断言（4 个文本样本）
 python -m mingjian policy --dir tools/selftest_samples   # 另有 PDF 样例：表格能读出行列，但非政策正文仍判无字段
 ```
+
+`.xlsx` 行拆分、共享字符串与日期还原覆盖在 `tools/selftest_all.py`（「xlsx 导入」用例）。
 
 字段定义、异常分类与审计语义见 [methodology.md](methodology.md)。

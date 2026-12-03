@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import datetime
 import os
 import pathlib
 import re
@@ -45,7 +46,7 @@ NOISE = ["各地级以上市", "各地级市", "各设区市", "各省辖市", "
 DATE_RE = re.compile(
     r"(20\d{2})\s*[年\.\-\/]\s*(\d{1,2})\s*[月\.\-\/]\s*(\d{1,2})\s*日?")
 
-SUPPORTED = (".pdf", ".docx", ".txt", ".md", ".html", ".htm")
+SUPPORTED = (".pdf", ".docx", ".txt", ".md", ".html", ".htm", ".xlsx")
 
 
 # ---------------------------------------------------------------- 文本读取
@@ -142,6 +143,200 @@ def _read_pdf(data: bytes) -> tuple[list[str], str]:
     return [""], doc["note"]
 
 
+# Excel 内置日期格式编号（14-22、27-36、45-47、50-58），自定义格式再按格式串判断
+_XLSX_DATE_IDS = set(range(14, 23)) | set(range(27, 37)) | set(range(45, 48)) | set(range(50, 59))
+
+
+def _xlsx_shared(z: zipfile.ZipFile) -> list[str]:
+    """共享字符串表；富文本单元格由多个 <t> 拼回。"""
+    try:
+        xml = z.read("xl/sharedStrings.xml").decode("utf-8", "ignore")
+    except KeyError:
+        return []
+    out = []
+    for si in re.findall(r"<si\b[^>]*>([\s\S]*?)</si>", xml):
+        text = "".join(re.findall(r"<t\b[^>]*>([\s\S]*?)</t>", si))
+        out.append(textproc.unescape(text))
+    return out
+
+
+def _xlsx_date_styles(z: zipfile.ZipFile) -> set[int]:
+    """cellXfs 下标集合：这些样式把数字按日期显示，读文本时转成 ISO 日期。"""
+    try:
+        xml = z.read("xl/styles.xml").decode("utf-8", "ignore")
+    except KeyError:
+        return set()
+    custom = {}
+    for m in re.finditer(r"<numFmt\b([^>]*)/?>", xml):
+        attrs = m.group(1)
+        fid = re.search(r'numFmtId="(\d+)"', attrs)
+        code = re.search(r'formatCode="([^"]*)"', attrs)
+        if fid and code:
+            custom[int(fid.group(1))] = textproc.unescape(code.group(1))
+    block = re.search(r"<cellXfs\b[^>]*>([\s\S]*?)</cellXfs>", xml)
+    if not block:
+        return set()
+    out = set()
+    for i, xf in enumerate(re.findall(r"<xf\b[^>]*>", block.group(1))):
+        fid = re.search(r'numFmtId="(\d+)"', xf)
+        nid = int(fid.group(1)) if fid else 0
+        code = re.sub(r'"[^"]*"', "", custom.get(nid, ""))
+        if nid in _XLSX_DATE_IDS or (code and re.search(r"[ymd]", code, re.I)):
+            out.add(i)
+    return out
+
+
+def _xlsx_sheets(z: zipfile.ZipFile) -> list[tuple[str, str]]:
+    """工作表名与文件路径（按工作簿顺序）；解析失败时回退到 sheetN.xml 排序。"""
+    try:
+        wb = z.read("xl/workbook.xml").decode("utf-8", "ignore")
+        rels = z.read("xl/_rels/workbook.xml.rels").decode("utf-8", "ignore")
+    except KeyError:
+        return []
+    targets = {}
+    for rel in re.findall(r"<Relationship\b[^>]*?/>", rels):
+        rid = re.search(r'Id="([^"]+)"', rel)
+        target = re.search(r'Target="([^"]+)"', rel)
+        if rid and target:
+            targets[rid.group(1)] = target.group(1)
+    out = []
+    for m in re.finditer(r"<sheet\b([^>]*?)/>", wb):
+        attrs = m.group(1)
+        name = re.search(r'name="([^"]*)"', attrs)
+        rid = re.search(r'r:id="([^"]+)"', attrs)
+        target = targets.get(rid.group(1), "") if rid else ""
+        if target.startswith("/"):
+            path = target.lstrip("/")
+        elif target.startswith("xl/"):
+            path = target
+        elif target:
+            path = "xl/" + target
+        else:
+            continue
+        out.append((textproc.unescape(name.group(1)) if name else "", path))
+    return out
+
+
+def _xlsx_cell(cell: str, shared: list[str], date_styles: set[int]) -> str:
+    typ = re.search(r'\bt="([^"]+)"', cell)
+    kind = typ.group(1) if typ else ""
+    if kind == "inlineStr":
+        return textproc.unescape("".join(re.findall(r"<t\b[^>]*>([\s\S]*?)</t>", cell)))
+    v = re.search(r"<v\b[^>]*>([\s\S]*?)</v>", cell)
+    if not v:
+        return ""
+    val = v.group(1)
+    if kind == "s":
+        try:
+            return shared[int(val)]
+        except (ValueError, IndexError):
+            return ""
+    if kind == "b":
+        return "是" if val.strip() == "1" else "否"
+    if kind == "d":
+        return val.strip()[:19]
+    if kind in ("str", "e"):
+        return textproc.unescape(val)
+    try:
+        num = float(val)
+    except ValueError:
+        return textproc.unescape(val)
+    s = re.search(r'\bs="(\d+)"', cell)
+    if (int(s.group(1)) if s else -1) in date_styles and 1 <= num <= 2958465:
+        return (datetime.date(1899, 12, 30) + datetime.timedelta(days=int(num))).isoformat()
+    return str(int(num)) if abs(num - int(num)) < 1e-9 else ("%.4f" % num).rstrip("0").rstrip(".")
+
+
+def _xlsx_rows(data: bytes) -> list[tuple[str, list[list[str]]]]:
+    """读所有工作表：[(名称, 行列表)]，行内保留列位置（空单元格为空串）。"""
+    import io
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            shared = _xlsx_shared(z)
+            dates = _xlsx_date_styles(z)
+            sheets = _xlsx_sheets(z) or [
+                (p.rsplit("/", 1)[-1], p) for p in sorted(
+                    n for n in z.namelist() if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n))]
+            out = []
+            for name, path in sheets:
+                try:
+                    xml = z.read(path).decode("utf-8", "ignore")
+                except KeyError:
+                    continue
+                rows = []
+                for row in re.findall(r"<row\b[^>]*>([\s\S]*?)</row>", xml):
+                    cells = [_xlsx_cell(c, shared, dates) for c in re.findall(
+                        r"<c\b[^>]*?/>|<c\b[^>]*>[\s\S]*?</c>", row)]
+                    if any(c.strip() for c in cells):
+                        rows.append([c.strip() for c in cells])
+                if rows:
+                    out.append((name, rows))
+            return out
+    except Exception:
+        return []
+
+
+def _read_xlsx(data: bytes) -> str:
+    """纯文本视图：行列按「单元格 | 单元格」拼回，多工作表加名称分隔。"""
+    blocks, total = [], 0
+    for name, rows in _xlsx_rows(data):
+        lines = [" | ".join(c for c in row if c) for row in rows]
+        lines = [ln for ln in lines if ln]
+        if not lines:
+            continue
+        head = f"【工作表：{name}】" if len(rows) and name else ""
+        blocks.append("\n".join(([head] if head else []) + lines))
+        total += len(lines)
+        if total >= 5000:
+            break
+    return "\n".join(blocks)
+
+
+_XLSX_MAX_DOCS = 200
+
+
+def parse_xlsx(name: str, data: bytes) -> list[dict]:
+    """xlsx 按行拆成多条政策记录：表头与单元格配对成「字段：值」再走同一套抽取。
+
+    一张政策清单往往包含几十条政策，当成一份文档只能抽到第一行；
+    这里每行一条，保留表头语义，字段缺失与低置信仍按原规则标出。
+    单列或只有表头时回退为整表一份。
+    """
+    out: list[dict] = []
+    for sheet, rows in _xlsx_rows(data):
+        header = rows[0] if rows else []
+        wide = len(header) >= 2 and len(rows) >= 2
+        if not wide:
+            text = "\n".join(" | ".join(c for c in r if c) for r in rows)
+            out.append(parse_text(name, text, note=f"xlsx·{sheet}"))
+            continue
+        key_col = next((i for i, h in enumerate(header)
+                        if re.search(r"政策|名称|标题|文件", h or "")), -1)
+        for ri, row in enumerate(rows[1:], 2):
+            pairs = [f"{header[i]}：{v}" if i < len(header) and header[i] else v
+                     for i, v in enumerate(row) if v]
+            text = "\n".join(pairs)
+            if len(re.sub(r"\s", "", text)) < 8:
+                continue
+            doc = parse_text(f"{name}·{sheet}第{ri}行", text, note=f"xlsx·{sheet}")
+            title = row[key_col] if 0 <= key_col < len(row) else ""
+            doc["name"] = title or f"{name}·第{ri}行"
+            doc["type"] = "XLSX"
+            out.append(doc)
+            if len(out) >= _XLSX_MAX_DOCS:
+                return out
+    if not out:
+        return [parse_bytes(name, data)]
+    return out
+
+
+def parse_file(name: str, data: bytes, *, doc_id: str = "") -> list[dict]:
+    """文件入口：xlsx 拆成多条，其余格式一份。"""
+    if os.path.splitext(name)[1].lower() == ".xlsx":
+        return parse_xlsx(name, data)
+    return [parse_bytes(name, data, doc_id=doc_id)]
+
+
 def read_bytes(name: str, data: bytes) -> tuple[list[str], str]:
     pages, note, _ = read_bytes_full(name, data)
     return pages, note
@@ -155,6 +350,8 @@ def read_bytes_full(name: str, data: bytes) -> tuple[list[str], str, str]:
         return pages, note, ""
     if ext == ".docx":
         return [_read_docx(data)], "zipfile", ""
+    if ext == ".xlsx":
+        return [_read_xlsx(data)], "xlsx", ""
     if ext in (".html", ".htm"):
         html = _decode(data)
         return [_strip_html(html)], "html", _body_text(html)
@@ -334,7 +531,7 @@ def pick_industry(text: str):
 
 
 def pick_support(text: str):
-    seg = [s for s, _ in sents(text) if re.search(r"补助|补贴|奖励|奖补|资助|贴息|返还", s)]
+    seg = [s for s, _ in sents(text) if re.search(r"补助|补贴|奖励|奖补|资助|贴息|返还|补偿", s)]
     if not seg:
         return None
 
@@ -502,12 +699,13 @@ def scan_dir(dirpath: str | pathlib.Path) -> tuple[list[dict], list[str]]:
              and f.suffix.lower() in SUPPORTED and not f.name.startswith(".")
              and not f.name.lower().startswith("readme")]
     docs, skipped = [], []
-    for i, f in enumerate(files, 1):
+    for f in files:
         try:
-            docs.append(parse_bytes(
-                f.name, f.read_bytes(), doc_id="D%02d" % i))
+            docs.extend(parse_file(f.name, f.read_bytes()))
         except Exception as e:
             skipped.append(f"{f.name}：{type(e).__name__}: {e}")
+    for i, d in enumerate(docs, 1):
+        d["id"] = "D%02d" % i
     return docs, skipped
 
 

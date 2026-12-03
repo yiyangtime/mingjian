@@ -13,7 +13,7 @@ api → runtime → services → infra → core
 
 | 层 | 职责 | 只允许依赖 | 典型改动 |
 | --- | --- | --- | --- |
-| `core` | 与业务无关的基础能力：日志、HTTP、文本清洗、PDF 文本与表格还原（扫描件 OCR 兜底）、上下文预算 | 标准库 + `config` | 换 HTTP 客户端、调预算算法 |
+| `core` | 与业务无关的基础能力：日志、HTTP、文本清洗、PDF 文本与表格还原（扫描件 OCR 兜底）、上下文预算、登录身份上下文 | 标准库 + `config` | 换 HTTP 客户端、调预算算法 |
 | `infra` | 外部世界适配器：数据库（SQLite / PostgreSQL / MySQL）、巨潮 / 东财 / 百度资讯、工商登记接口、模型服务、定时调度 | `core` | 新增数据源、换存储实现 |
 | `services` | 领域规则：抽取、分类、归因、成稿、政策解析，不感知 HTTP | `core` + `infra` | 改判定规则、加对比维度 |
 | `runtime` | 长流程编排：七步管道、竞品对比、研究任务、作业队列与断点 | 以上全部 | 调步骤顺序、加检查点 |
@@ -31,10 +31,11 @@ mingjian/                    后端包
 │   ├── net.py               HTTP 会话、重试、限速、字符集处理
 │   ├── textproc.py          清洗、截断、句子与标题识别
 │   ├── verify.py            判断保真：中文数字归一、否定/方向、子句重合与分指标冲突
+│   ├── identity.py          登录身份 ContextVar（审计署名用）
 │   ├── pdftext.py           PDF 文本层还原、表格行列聚类、扫描件 OCR 兜底
 │   └── context.py           模型上下文预算（中文按字，其它按 4 字符）
 ├── infra/
-│   ├── store.py             十三张表与全部 SQL（运行期）
+│   ├── store.py             各表与全部 SQL（运行期）
 │   ├── db.py                连接层：方言识别、占位符转译、事务与行工厂
 │   ├── schema.py            表结构的单一来源，渲染 SQLite / PostgreSQL / MySQL 方言
 │   ├── llm.py               OpenAI 兼容调用；只装被引用事实，引用逐条对齐与数字/否定/方向校验
@@ -62,6 +63,7 @@ mingjian/                    后端包
 │   ├── optimizer.py         离线候选评测（规则/检索词/提示词/模板）、待标注采集、召回评测、深度对照、门禁与回滚
 │   ├── searchterms.py       检索词版本：生效档案优先、文件覆盖、基线回退
 │   ├── coverage.py          公告覆盖对照：披露事项与资讯的代理匹配
+│   ├── auth.py              用户、口令摘要、会话令牌、角色门槛与用户管理
 │   └── skills.py            技能注册表
 ├── runtime/
 │   ├── pipeline.py          七步编排 + 事件流 + 检查点
@@ -69,9 +71,9 @@ mingjian/                    后端包
 │   ├── research.py          研究任务：固定模板的技能链路、取消与续跑
 │   └── jobs.py              作业队列、事件推送、取消 / 续跑 / 调度回调
 ├── api/
-│   ├── app.py               应用装配、中间件、统一错误形状、SPA 托管
+│   ├── app.py               应用装配、鉴权中间件、统一错误形状、SPA 托管
 │   ├── deps.py              跨路由共享依赖
-│   └── routes/              七个领域接口（九个路由模块）
+│   └── routes/              七个领域接口 + 登录与权限（十个路由模块）
 ├── cli.py                   命令行
 ├── server.py                uvicorn 启动器
 └── __main__.py              支持 python -m mingjian
@@ -79,7 +81,7 @@ mingjian/                    后端包
 web/                         前端工程
 ├── src/app/                 App.vue 与 router.ts
 ├── src/shared/              api / components / composables / lib / styles / types
-├── src/features/            company / policy / competitor / metrics / agent / system / settings
+├── src/features/            company / policy / competitor / metrics / agent / system / settings / auth
 └── dist/                    构建产物，服务端唯一托管目录
 ```
 
@@ -140,6 +142,28 @@ web/                         前端工程
 
 `last_run_mode` 落在 `schedules` 表，旧库启动时自动补列。
 
+### 登录与权限
+
+鉴权在 `api/app.py` 的中间件里统一完成，路由不再各自判断；开启后：
+
+```text
+公开接口   /api/auth/login | logout | me、/api/governance/health（探针用）
+读操作     GET / HEAD / OPTIONS → viewer
+写操作     POST / PUT / DELETE → analyst
+管理接口   /api/users*、/api/access/* → admin
+```
+
+令牌同时支持 HttpOnly cookie（`mj_session`，SameSite=Lax）与 `Authorization: Bearer`，
+会话 12 小时过期；数据库只存令牌的 SHA-256，口令用 PBKDF2-SHA256 加盐摘要。
+首次启动无用户时自动建 `admin`（口令取 `MINGJIAN_ADMIN_PASSWORD`，未配置用内置默认值
+并写启动日志）。登录用户的展示名由 `core/identity.py` 的 ContextVar 传入，
+`store.add_audit` 优先取它，后台线程回退到显式 actor 再回退「业务用户」。
+`MINGJIAN_AUTH=0` 关闭鉴权，读 / 写全部放行，适合内网演示。
+
+用户管理只能由管理员在接入中心完成：新增 / 编辑 / 停用 / 删除 / 重置口令；
+禁止删除或停用当前登录账号，至少保留一个启用的管理员，重置口令会立即作废该用户全部会话。
+数据源级与任务级授权尚未实现（E8-F03 的简化落地）。
+
 ### 公司搜索链路
 
 监测对象、竞品名单与档案补全共用 `/api/company/entity/search`，按以下顺序合并并去重：
@@ -174,6 +198,8 @@ web/                         前端工程
 | `research_tasks` | 研究任务与逐步留痕 | 模板固定；步骤输出 JSON，支持取消与续跑；`source=schedule` 标记定时来源 |
 | `memory` | 跨运行记忆（摘要 + 引用） | 只存摘要，不替代 `facts` |
 | `settings` | 运行期配置（模型接入、工商数据源） | 键唯一，值为 JSON 原文 |
+| `users` | 登录账号（用户名 / 展示名 / 角色 / 口令摘要 / 启停） | `username` 唯一；口令只存 PBKDF2 摘要 |
+| `sessions` | 登录会话 | 只存令牌 SHA-256；`expires_at` 过期后按未登录处理 |
 
 运行期默认连本地 SQLite，也可通过 `db_url` 切到 PostgreSQL / MySQL，业务代码只写一种
 SQL。表结构在 `infra/schema.py` 里定义一份，可渲染成三种方言，生成 `sql/` 下的
@@ -248,7 +274,7 @@ SQL。表结构在 `infra/schema.py` 里定义一份，可渲染成三种方言�
 
 | 你要做的事 | 落点 | 注意 |
 | --- | --- | --- |
-| 加接口 | `api/routes/<领域>.py` + `routes/__init__.py` 登记 | 路由路径唯一、按领域打 tag |
+| 加接口 | `api/routes/<领域>.py` + `routes/__init__.py` 登记 | 路由路径唯一、按领域打 tag；默认落在鉴权中间件的读 / 写规则上 |
 | 改判定规则 | `services/` | 必须同时加断言到 `tools/selftest_all.py`；分类词表、检索词、提示词与模板候选都走 `optimizer` 的 eval / promote 门禁 |
 | 改检索词 | `optimize` 候选，或 `data/optimizer/search_terms.json` | 2—8 路、每路不超过 40 字；整份覆盖，非法回退下一层；逐路召回与被拒条目留痕；上线需过文档级召回门禁 |
 | 接新数据源 | `infra/sources/<源>.py` | 只做取数与归一化，不写业务判断；失败要可降级 |

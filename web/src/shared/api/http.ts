@@ -21,8 +21,18 @@ async function parse<T>(r: Response): Promise<T> {
     /* 非 JSON 响应（如 502 页面）下面统一报错 */
   }
   const err = (data as { error?: string } | null)?.error
-  if (!r.ok) throw new ApiError(err || `请求失败（HTTP ${r.status}）`, r.status)
+  if (!r.ok) {
+    if (r.status === 401) bounce()
+    throw new ApiError(err || `请求失败（HTTP ${r.status}）`, r.status)
+  }
   return data as T
+}
+
+/** 未登录统一回登录页：保留当前位置，登录后原路返回；登录页自身不跳，避免循环。 */
+function bounce(): void {
+  if (typeof window === 'undefined' || window.location.pathname === '/login') return
+  const next = encodeURIComponent(window.location.pathname + window.location.search)
+  window.location.assign(`/login?next=${next}`)
 }
 
 function qs(params?: Record<string, string | number | boolean | undefined>): string {
@@ -48,7 +58,10 @@ export const api = {
   },
   async text(url: string): Promise<string> {
     const r = await fetch(url)
-    if (!r.ok) throw new ApiError(`请求失败（HTTP ${r.status}）`, r.status)
+    if (!r.ok) {
+      if (r.status === 401) bounce()
+      throw new ApiError(`请求失败（HTTP ${r.status}）`, r.status)
+    }
     return r.text()
   },
 
@@ -56,6 +69,7 @@ export const api = {
   async download(url: string, fallback = 'download.bin'): Promise<string> {
     const r = await fetch(url)
     if (!r.ok) {
+      if (r.status === 401) bounce()
       let msg = `下载失败（HTTP ${r.status}）`
       try {
         const d = (await r.json()) as { error?: string } | null

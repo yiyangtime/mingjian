@@ -5,6 +5,7 @@ import AppHeader from '../../shared/components/AppHeader.vue'
 import SlideDrawer from '../../shared/components/SlideDrawer.vue'
 import InputSupply from './components/InputSupply.vue'
 import JudgmentTrail from './components/JudgmentTrail.vue'
+import ReportDownloads from '../../shared/components/ReportDownloads.vue'
 import { api } from '../../shared/api'
 import { toast } from '../../shared/composables/toast'
 import { confirmAsk } from '../../shared/composables/confirm'
@@ -675,21 +676,6 @@ async function schedAct(action: 'run' | 'toggle' | 'del', id: string): Promise<v
   }
 }
 
-async function download(kind: 'md' | 'csv'): Promise<void> {
-  const rid = result.value?.run_id || lastId.value
-  if (!rid) return
-  const name = result.value?.company || runCompany.value || rid
-  try {
-    const got = await api.download(
-      kind === 'md' ? `/api/company/report/${rid}.md` : `/api/company/facts/${rid}.csv`,
-      kind === 'md' ? `${name}_企业洞察报告_${rid}.md` : `${name}_事实表_${rid}.csv`
-    )
-    toast(`已下载 ${got}`)
-  } catch (e) {
-    toast('下载失败：' + (e as Error).message)
-  }
-}
-
 async function copyLink(): Promise<void> {
   const rid = result.value?.run_id || lastId.value
   if (!rid) return
@@ -947,8 +933,7 @@ onMounted(() => {
             <button class="btn btn-ghost btn-sm" :disabled="pushBusy" @click="pushRun">
               {{ pushBusy ? '推送中…' : '推送报告' }}
             </button>
-            <button class="btn btn-ghost btn-sm" @click="download('md')">下载报告</button>
-            <button class="btn btn-ghost btn-sm" @click="download('csv')">下载事实表</button>
+            <ReportDownloads :run-id="result.run_id || lastId || ''" :name="result.company || runCompany" />
           </div>
         </div>
 

@@ -14,11 +14,15 @@
   研究任务      —— 模板参数校验、多步执行与成稿、取消与续跑、列表摘要、定时创建、导出与自动推送
   调度与落库    —— 每天/每周下次触发时间、错过补跑宽限、事件 seq、检查点、定时任务读写、审计分页总数
   离线优化      —— 候选校验、基线对照、门禁拒绝、草案抽取、待标注采集、召回候选生成、上线与回滚、检索词/提示词/模板候选门禁
+  报告导出      —— Word 成稿的包结构、标题/表格/中文，空成稿不炸
+  表格导入      —— xlsx 共享字符串、日期序列还原与按行拆政策
+  登录与权限    —— 口令摘要校验、会话过期、角色门槛与最后一个管理员保护
 
 纯函数为主，不依赖网络；联网链路由 API 冒烟另行验证。
 """
 # ruff: noqa: E402, I001  —— 导入顺序交给 IDE / isort；运行依赖已安装的 mingjian 包（pip install -e）
 from mingjian.services import (
+    auth,
     discover,
     extract,
     govpolicy,
@@ -3660,6 +3664,230 @@ def _push_protocol():
         assert long_text.endswith("…（已截断）"), long_text[-20:]
     finally:
         push.net.post_json = old_post
+        if getattr(store._local, "conn", None) is not None:
+            store._local.conn.close()
+        store._local.conn, store._ready = old_conn, old_ready
+        store.DB_PATH, store.DB_URL = old_path, old_url
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- 报告导出与表格导入
+
+@case("Word 导出：docx 包结构、标题表格与中文文本")
+def _docx_export():
+    import io
+    import zipfile
+
+    md = "\n".join([
+        "# 研究报告",
+        "",
+        "## 一、核心判断",
+        "",
+        "**订单同比增长 30%**，产能利用率维持高位。",
+        "",
+        "- 要点一：新增两条产线",
+        "- 要点二：海外订单占比提升",
+        "",
+        "1. 先看订单 [F01]",
+        "2. 再看产能 [F02]",
+        "",
+        "> 缺口：未披露毛利率",
+        "",
+        "| 指标 | 2024年 | 2025年 |",
+        "| --- | --- | --- |",
+        "| 营业收入 | 12300.50 | 15800.20 |",
+        "",
+        "---",
+        "",
+        "报告完。",
+    ])
+    data = report.render_docx(md)
+    assert data[:2] == b"PK", data[:8]
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        names = set(z.namelist())
+        assert {"[Content_Types].xml", "word/document.xml",
+                "word/styles.xml"} <= names, names
+        xml = z.read("word/document.xml").decode("utf-8")
+    # 标题、表格、加粗、中文都要落到 document.xml
+    assert "研究报告" in xml and "15800.20" in xml, xml[:400]
+    assert 'w:val="Heading1"' in xml and '<w:b/>' in xml
+    assert xml.count("<w:tbl>") == 1, xml.count("<w:tbl>")
+    assert xml.count("<w:tr>") == 2, xml.count("<w:tr>")
+    # 空成稿也返回合法包，下载接口不能 500
+    assert report.render_docx("")[:2] == b"PK"
+
+
+@case("xlsx 导入：按行拆政策、共享字符串与日期序列还原")
+def _xlsx_import():
+    import io
+    import zipfile
+
+    def pkg(parts: dict[str, str]) -> bytes:
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for path, text in parts.items():
+                z.writestr(path, text)
+        return buf.getvalue()
+
+    heads = ["政策名称", "发文机关", "文号", "发布日期", "适用地区", "支持标准", "申报截止"]
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    raw = pkg({
+        "[Content_Types].xml": (
+            '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+            '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+            '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+            '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+            '<Override PartName="/xl/sharedStrings.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sharedStrings+xml"/>'
+            '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>'),
+        "_rels/.rels": (
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>'),
+        "xl/workbook.xml": (
+            f'<workbook {ns} xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+            '<sheets><sheet name="政策清单" sheetId="1" r:id="rId1"/></sheets></workbook>'),
+        "xl/_rels/workbook.xml.rels": (
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/sharedStrings" Target="sharedStrings.xml"/>'
+            '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>'),
+        # 表头与首行名称走共享字符串，其余单元格走 inlineStr
+        "xl/sharedStrings.xml": (
+            f'<sst {ns}>' + "".join(f"<si><t>{h}</t></si>" for h in heads)
+            + "<si><t>智改数转设备补助</t></si></sst>"),
+        # 自定义日期格式：日期单元格存序列号，读出来要变 ISO 日期
+        "xl/styles.xml": (
+            f'<styleSheet {ns}><numFmts count="1"><numFmt numFmtId="164" '
+            'formatCode="yyyy年m月d日"/></numFmts><cellXfs count="2">'
+            '<xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>'),
+        "xl/worksheets/sheet1.xml": (
+            f'<worksheet {ns}><sheetData><row r="1">'
+            + "".join(f'<c r="{chr(65 + i)}1" t="s"><v>{i}</v></c>' for i in range(7))
+            + '</row><row r="2"><c r="A2" t="s"><v>7</v></c>'
+            '<c r="B2" t="inlineStr"><is><t>江苏省工业和信息化厅</t></is></c>'
+            '<c r="C2" t="inlineStr"><is><t>苏工信〔2025〕12号</t></is></c>'
+            '<c r="D2" s="1"><v>45809</v></c>'
+            '<c r="E2" t="inlineStr"><is><t>江苏省</t></is></c>'
+            '<c r="F2" t="inlineStr"><is><t>按设备投资额 10% 给予补助，最高 500 万元</t></is></c>'
+            '<c r="G2" s="1"><v>45898</v></c></row>'
+            '<row r="3"><c r="A3" t="inlineStr"><is><t>首台套保险补偿</t></is></c>'
+            '<c r="B3" t="inlineStr"><is><t>浙江省经济和信息化厅</t></is></c>'
+            '<c r="D3" t="inlineStr"><is><t>2025-09-10</t></is></c>'
+            '<c r="F3" t="inlineStr"><is><t>按保费的 80% 给予补偿，单台最高 200 万元</t></is></c>'
+            '</row></sheetData></worksheet>'),
+    })
+
+    docs = policy.parse_xlsx("政策清单.xlsx", raw)
+    assert len(docs) == 2, len(docs)
+    d1, d2 = docs
+    assert d1["type"] == "XLSX" and d1["name"] == "智改数转设备补助", d1["name"]
+    assert d1["f"]["issuer"] == "江苏省工业和信息化厅", d1["f"]
+    assert d1["f"]["docNo"].startswith("苏工信"), d1["f"]
+    assert d1["f"]["date"] == "2025-06-01", d1["f"]["date"]      # 序列 45809
+    assert d1["f"]["deadline"] == "2025-08-29", d1["f"]["deadline"]  # 序列 45898
+    assert "补助" in (d1["f"]["support"] or ""), d1["f"]
+    assert d2["f"]["issuer"] == "浙江省经济和信息化厅", d2["f"]
+    assert d2["f"]["date"] == "2025-09-10" and d2["f"]["deadline"] is None, d2["f"]
+    # 扩展名不区分大小写；纯文本视图按行拼回
+    assert policy.parse_file("清单.XLSX", raw)[0]["type"] == "XLSX"
+    pages, note, _ = policy.read_bytes_full("清单.xlsx", raw)
+    assert note == "xlsx" and "浙江省经济和信息化厅" in pages[0], note
+
+
+# ---------------------------------------------------------------- 登录与权限
+
+@case("登录与会话：口令摘要、令牌过期、角色门槛与管理员保护")
+def _auth_users():
+    import shutil
+    import tempfile
+
+    tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_auth_"))
+    dbp = tmpdir / "auth.db"
+    old_path, old_url = store.DB_PATH, store.DB_URL
+    old_conn, old_ready = getattr(store._local, "conn", None), store._ready
+    store.DB_PATH, store.DB_URL, store._local.conn = dbp, "", None
+    store._ready = None
+    try:
+        store.init()
+        # 首次启动建管理员，口令只存摘要
+        boot = auth.bootstrap()
+        assert boot and boot["username"] == "admin", boot
+        assert auth.bootstrap() is None, "已有用户时不应重复建管理员"
+        row = store.get_user("admin")
+        assert row and row["password_hash"].startswith("pbkdf2_sha256$")
+        assert boot["password"] not in row["password_hash"]
+        assert auth.verify_password(boot["password"], row["password_hash"])
+        assert not auth.verify_password(boot["password"] + "x", row["password_hash"])
+
+        # 角色门槛：读接口 viewer、写接口 analyst、配置与用户管理 admin
+        assert auth.required_role("GET", "/api/runs") == "viewer"
+        assert auth.required_role("POST", "/api/runs") == "analyst"
+        assert auth.required_role("GET", "/api/access/llm/config") == "admin"
+        assert auth.required_role("POST", "/api/users") == "admin"
+        assert auth.required_role("GET", "/api/governance/health") is None
+        assert auth.required_role("POST", "/api/auth/login") is None
+        assert not auth.role_at_least("viewer", "analyst")
+        assert auth.role_at_least("analyst", "analyst")
+        assert auth.role_at_least("admin", "admin")
+
+        viewer = auth.create_user({"username": "viewer1", "name": "只读同事",
+                                   "role": "viewer", "password": "View123456"})
+        try:
+            auth.login("viewer1", "wrong")
+        except ValueError as e:
+            assert "不正确" in str(e), e
+        else:
+            raise AssertionError("错误口令不应登录成功")
+        out = auth.login("viewer1", "View123456", "pytest")
+        me = auth.resolve(out["token"])
+        assert me and me["role"] == "viewer" and me["name"] == "只读同事", me
+        assert auth.resolve("") is None and auth.resolve("not-a-token") is None
+
+        # 退出只废当前令牌；过期会话直接拒绝并清掉
+        raw, sid = auth.new_token()
+        store.create_session(sid, viewer["id"], "2000-01-01 00:00:00")
+        assert auth.resolve(raw) is None and store.get_session(sid) is None
+        auth.logout(out["token"])
+        assert auth.resolve(out["token"]) is None
+
+        # 改口令 / 停用会废掉旧会话
+        out2 = auth.login("viewer1", "View123456")
+        auth.save_user({"id": viewer["id"], "password": "View654321"}, by_id="")
+        assert auth.resolve(out2["token"]) is None
+        assert auth.login("viewer1", "View654321")["user"]["username"] == "viewer1"
+        auth.set_enabled(viewer["id"], False, by_id="")
+        try:
+            auth.login("viewer1", "View654321")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("停用用户不应登录")
+
+        # 删号连带会话；列表不外泄口令摘要
+        viewer2 = auth.create_user({"username": "viewer2", "role": "viewer",
+                                    "password": "View123456"})
+        out3 = auth.login("viewer2", "View123456")
+        auth.delete_user(viewer2["id"], by_id="")
+        assert auth.resolve(out3["token"]) is None
+        users = auth.list_users()
+        assert users and all("password_hash" not in u for u in users), users
+        assert set(auth.ROLES) == {"viewer", "analyst", "admin"}
+
+        # 当前账号不能删自己；最后一个管理员不能被删/降级
+        admin_row = store.get_user("admin")
+        try:
+            auth.delete_user(admin_row["id"], by_id=admin_row["id"])
+        except ValueError as e:
+            assert "不能删除" in str(e), e
+        else:
+            raise AssertionError("不允许删除自己")
+        try:
+            auth.save_user({"id": admin_row["id"], "role": "analyst"}, by_id="")
+        except ValueError as e:
+            assert "管理员" in str(e), e
+        else:
+            raise AssertionError("最后一个管理员不能被降级")
+    finally:
         if getattr(store._local, "conn", None) is not None:
             store._local.conn.close()
         store._local.conn, store._ready = old_conn, old_ready

@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import re
 import time
 
 from ..infra import tuning
@@ -379,6 +380,61 @@ def render_markdown(*, company: str, entity: dict, profile: dict, quote: dict,
     A(f"*本报告由 Agent 自动生成。运行编号 {run_meta.get('run_id', '')}。"
       f"所有事实可在运行记录中按编号回查原文。*")
     return "\n".join(L)
+
+
+def render_docx(md: str) -> bytes:
+    """成稿 Markdown → Word：标题、表格、列表与引用保留结构。
+
+    生成器在 core.docx（标准库 zipfile + XML），不引入排版依赖；
+    Word 打开即可交付，业务方只需改内容，不必重新排版。
+    """
+    from ..core.docx import Docx
+
+    doc = Docx()
+    lines = (md or "").replace("\r", "").split("\n")
+    i, in_code = 0, False
+    while i < len(lines):
+        raw = lines[i].rstrip()
+        s = raw.strip()
+        i += 1
+        if s.startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code or not s:
+            continue
+        if s.startswith("|"):
+            rows = []
+            while lines and i - 1 < len(lines) and lines[i - 1].strip().startswith("|"):
+                cells = [c.strip() for c in lines[i - 1].strip().strip("|").split("|")]
+                # 第二行是 |---| 分隔行，不进表格
+                if not all(re.fullmatch(r":?-{2,}:?", c) for c in cells):
+                    rows.append(cells)
+                i += 1
+            doc.table(rows)
+            continue
+        m = re.match(r"^(#{1,3})\s+(.*)$", s)
+        if m:
+            doc.heading(m.group(2).strip(), len(m.group(1)))
+            continue
+        if s.startswith(">"):
+            doc.quote(s.lstrip(">").strip())
+            continue
+        if s == "---":
+            doc.hr()
+            continue
+        m = re.match(r"^(\d+)\.\s+(.*)$", s)
+        if m:
+            doc.numbered(m.group(1) + ".", m.group(2))
+            continue
+        m = re.match(r"^[-*]\s+(.*)$", s)
+        if m:
+            doc.bullet(m.group(1), 1 if raw.startswith("  ") else 0)
+            continue
+        if s.startswith("*") and s.endswith("*") and len(s) > 2:
+            doc.para(s.strip("*"), italic=True)
+            continue
+        doc.para(s)
+    return doc.to_bytes()
 
 
 # ---------------- 推送摘要 ----------------

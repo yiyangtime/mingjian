@@ -5,6 +5,7 @@ import HelpDrawer from './HelpDrawer.vue'
 import NavIcon from './NavIcon.vue'
 import type { NavIconName } from './navIcons'
 import { api } from '../api'
+import { clearUser, session } from '../api/session'
 import { openHelp } from '../composables/help'
 
 defineProps<{
@@ -27,8 +28,19 @@ const items: { to: string; label: string; icon: NavIconName }[] = [
 ]
 
 const path = computed(() => route.path)
+const user = computed(() => session.user.value)
 function isOn(to: string): boolean {
   return to === '/' ? path.value === '/' : path.value.startsWith(to)
+}
+
+async function signOut(): Promise<void> {
+  try {
+    await api.post('/api/auth/logout')
+  } catch {
+    /* 会话可能已过期，也照样回登录页 */
+  }
+  clearUser()
+  window.location.assign('/login')
 }
 
 /* 服务状态：只做一个轻量心跳，断开时给出明确提示，而不是让页面静默失败 */
@@ -78,6 +90,16 @@ onBeforeUnmount(() => {
         <span v-if="badge" class="badge gray" :title="badge">{{ badge }}</span>
         <span v-if="state" class="badge" :title="state">{{ state }}</span>
         <span v-if="task" class="task-id">{{ task }}</span>
+        <details v-if="user" class="user">
+          <summary :title="`${user.name}（${user.username}）`">
+            <span class="uname">{{ user.name }}</span>
+            <span class="urole">{{ user.role_label || user.role }}</span>
+          </summary>
+          <div class="umenu">
+            <div class="uid">{{ user.username }}</div>
+            <button type="button" @click.prevent="signOut">退出登录</button>
+          </div>
+        </details>
         <button class="help" type="button" title="使用说明" aria-label="使用说明" @click="openHelp">?</button>
       </div>
     </div>
@@ -101,7 +123,7 @@ onBeforeUnmount(() => {
 .hside { display: flex; align-items: center; gap: 11px; min-width: 0; }
 .hstate {
   /* 必须占满右列：justify-self:end 会让宽度按内容撑开，长模型名会向左溢出压住导航 */
-  justify-self: stretch; width: 100%; overflow: hidden;
+  justify-self: stretch; width: 100%;
   display: flex; align-items: center; gap: 8px;
   min-width: 0; flex-wrap: nowrap; justify-content: flex-end;
 }
@@ -146,6 +168,37 @@ onBeforeUnmount(() => {
   max-width: 260px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   flex: 0 1 auto;
 }
+/* 登录用户：点开下拉才是退出，不把退出做成一次误点 */
+.user { position: relative; flex: 0 0 auto; }
+.user summary {
+  list-style: none; cursor: pointer; user-select: none;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line);
+  background: #fff; font-size: 11.5px; color: var(--sub);
+}
+.user summary::-webkit-details-marker { display: none; }
+.user summary::after { content: "▾"; font-size: 9px; color: var(--mute); }
+.user[open] summary { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.uname {
+  max-width: 120px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; font-weight: 500;
+}
+.urole {
+  font-size: 10.5px; color: var(--mute); padding-left: 6px;
+  border-left: 1px solid var(--line); white-space: nowrap;
+}
+.umenu {
+  position: absolute; right: 0; top: calc(100% + 8px); z-index: 40;
+  min-width: 168px; background: #fff; border: 1px solid var(--line);
+  border-radius: 10px; box-shadow: 0 16px 36px -18px rgba(16, 24, 40, .3);
+  padding: 8px; display: flex; flex-direction: column; gap: 4px;
+}
+.uid { font-size: 11px; color: var(--mute); padding: 4px 8px; font-family: var(--mono); }
+.umenu button {
+  border: none; background: transparent; text-align: left; cursor: pointer;
+  padding: 8px; border-radius: 7px; font-size: 12.5px; color: var(--sub);
+}
+.umenu button:hover { background: var(--err-soft); color: var(--err); }
 .nav {
   display: flex; gap: 2px; justify-self: center; max-width: 100%;
   padding: 4px; border-radius: 14px;
@@ -220,6 +273,7 @@ onBeforeUnmount(() => {
   .nav a { padding: 6px 11px; font-size: 12.5px; }
   .task-id { display: none; }
   .svc { display: none; }
+  .urole { display: none; }
 }
 @media (max-width: 640px) {
   .brand .en { display: none; }

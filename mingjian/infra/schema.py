@@ -259,6 +259,31 @@ TABLES: tuple[Table, ...] = (
             Col("updated_at", notnull=True),
         ),
     ),
+    Table(
+        "users",
+        cols=(
+            Col("id", pk=True),                     # U + 12 位十六进制
+            Col("username", length=64, notnull=True, unique=True),
+            Col("name"),                              # 展示名，审计里记这个
+            Col("role", notnull=True, default="'analyst'"),   # viewer / analyst / admin
+            Col("password_hash", "text", notnull=True),
+            Col("enabled", "int", notnull=True, default="1"),
+            Col("created_at", notnull=True),
+            Col("updated_at", notnull=True),
+            Col("last_login_at"),
+        ),
+    ),
+    Table(
+        "sessions",
+        cols=(
+            Col("id", pk=True),                     # 令牌的 SHA-256，不存原文
+            Col("user_id", notnull=True),
+            Col("created_at", notnull=True),
+            Col("expires_at", notnull=True),
+            Col("user_agent", "text"),
+        ),
+        indexes=(("idx_session_user", ("user_id",)),),
+    ),
 )
 
 # 各库的列类型映射。pk_auto 单独处理，因为三种库的自增语法位置不同。
