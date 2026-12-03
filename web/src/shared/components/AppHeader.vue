@@ -273,10 +273,10 @@ onBeforeUnmount(() => {
   .nav a { padding: 6px 11px; font-size: 12.5px; }
   .task-id { display: none; }
   .svc { display: none; }
-  .urole { display: none; }
 }
 @media (max-width: 640px) {
   .brand .en { display: none; }
   .badge { display: none; }
+  .urole { display: none; }
 }
 </style>
