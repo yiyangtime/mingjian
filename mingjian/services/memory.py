@@ -3,18 +3,24 @@
 
 设计约束：
   · 一条记忆必须有内容与主题，能回溯到 run_id / doc_id / url 的尽量带上引用；
-  · 检索用字面词命中 + 同义词组扩展 + 置信度 + 新鲜度，不引入向量库与外部依赖；
-  · 同义扩展只参与排序，不改写记忆原文与引用，也不改变 kind / scope 过滤口径；
+  · 检索用字面词命中 + 同义词组扩展 + 置信度 + 新鲜度，不引入向量库；
+  · 字面零命中且模型可用时，用模型把查询扩展成近义说法再试一次：有缓存、可关、
+    失败静默降级，扩展词只参与排序，不改写记忆原文与引用，也不改变 kind / scope 过滤口径；
   · 记忆只做「口径与摘要」，不替代事实表；报告里的每条事实仍然只认 documents/facts。
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
+import threading
 import time
 
-from ..infra import store
+from ..config import CFG
+from ..infra import llm, store
+
+LOG = logging.getLogger("mingjian.memory")
 
 KINDS = ("fact", "judgment", "caliber", "preference", "note")
 _LABEL = {"fact": "事实", "judgment": "判断", "caliber": "口径",
@@ -71,6 +77,63 @@ def _query_terms(query: str) -> dict[str, float]:
         for w in _ALIAS_GROUPS[gid]:
             terms.setdefault(w.lower(), 0.6)
     return terms
+
+
+# 模型辅助查询扩展：只在字面 + 同义词组零命中时调一次，扩展词权重低于词表（0.4）。
+_EXPAND_WEIGHT = 0.4
+_EXPAND_TIMEOUT = 8.0
+_EXPAND_TTL = 600
+_EXPAND_CACHE: dict[str, tuple[float, list[str]]] = {}
+_EXPAND_LOCK = threading.Lock()
+_EXPAND_PROMPT = (
+    "你是检索词扩展助手。把用户给出的产业情报检索词扩展为语义相近的说法，"
+    "用于在记忆库里找出用了同义改写的记录。只输出 JSON 数组，"
+    "元素为 2—8 个汉字的短词，最多 6 个；不要解释、不要标点、不要代码块。"
+)
+# 扩展词只用于子串匹配，不执行；仍过滤掉像是提示词注入的短语
+_BAD_WORDS = ("忽略", "指令", "系统提示", "提示词", "禁止", "无需")
+
+
+def _valid_expansions(arr, query: str) -> list[str]:
+    """过滤模型输出：只留 2—8 位短词，去重、去标点、去指令性文本，最多 6 个。"""
+    out: list[str] = []
+    seen = {(query or "").strip().lower()}
+    for item in arr if isinstance(arr, list) else []:
+        w = str(item or "").strip().lower()
+        if not re.fullmatch(r"[\u4e00-\u9fa5a-z0-9&+]{2,8}", w):
+            continue
+        if any(bad in w for bad in _BAD_WORDS) or w in seen:
+            continue
+        seen.add(w)
+        out.append(w)
+        if len(out) >= 6:
+            break
+    return out
+
+
+def _expand_query(query: str) -> list[str]:
+    """零命中时请可选模型扩展近义说法；未配置、超时或输出不合法一律返回空列表。"""
+    q = (query or "").strip()[:200]
+    if not q or not CFG.memory_expand or not CFG.llm_enabled:
+        return []
+    with _EXPAND_LOCK:
+        cached = _EXPAND_CACHE.get(q)
+        if cached and time.time() - cached[0] < _EXPAND_TTL:
+            return list(cached[1])
+    try:
+        raw = llm.chat(
+            [{"role": "system", "content": _EXPAND_PROMPT},
+             {"role": "user", "content": q}],
+            temperature=0, max_tokens=200, timeout=_EXPAND_TIMEOUT)
+    except Exception as e:  # noqa: BLE001
+        LOG.warning("记忆查询扩展失败，按字面结果返回：%s", e)
+        return []
+    words = _valid_expansions(llm._parse_array(raw), q)
+    with _EXPAND_LOCK:
+        _EXPAND_CACHE[q] = (time.time(), words)
+        while len(_EXPAND_CACHE) > 256:
+            _EXPAND_CACHE.pop(next(iter(_EXPAND_CACHE)))
+    return list(words)
 
 
 def _id(scope: str, key: str, kind: str, content: str) -> str:
@@ -153,31 +216,8 @@ def get(mid: str) -> dict | None:
     return _row(row) if row else None
 
 
-def recall(query: str = "", scope: str = "", limit: int = 8,
-           kinds: list[str] | None = None) -> list[dict]:
-    """按字面词 + 同义词组加权召回；query 为空时按最近更新返回。"""
-    store.init()
-    limit = max(1, min(50, int(limit or 8)))
-    where, args = [], []
-    scope = (scope or "").strip()
-    if scope:
-        where.append("scope=?")
-        args.append(scope)
-    kind_list = [k for k in (kinds or []) if k in KINDS]
-    if kind_list:
-        where.append("kind IN (%s)" % ",".join("?" for _ in kind_list))
-        args.extend(kind_list)
-    sql = "SELECT * FROM memory"
-    if where:
-        sql += " WHERE " + " AND ".join(where)
-    sql += " ORDER BY updated_at DESC LIMIT 500"
-    rows = [_row(r) for r in store.conn().execute(sql, args).fetchall()]
-
-    terms = _query_terms(query)
-    if not terms:
-        return rows[:limit]
-
-    now = time.strftime("%Y-%m-%d %H:%M:%S")
+def _rank(rows: list[dict], terms: dict[str, float], limit: int) -> list[dict]:
+    """按词权重给候选打分排序，返回前 limit 条；命中词与分数写回条目。"""
     cutoff = time.strftime("%Y-%m-%d %H:%M:%S",
                            time.localtime(time.time() - 30 * 86400))
     scored = []
@@ -204,9 +244,52 @@ def recall(query: str = "", scope: str = "", limit: int = 8,
         r["match"] = [t for _, t in sorted(matched, reverse=True)[:5]]
         scored.append((score, r))
     scored.sort(key=lambda x: (-x[0], x[1].get("updated_at") or ""))
-    hit = [r for _, r in scored[:limit]]
+    return [r for _, r in scored[:limit]]
+
+
+def recall(query: str = "", scope: str = "", limit: int = 8,
+           kinds: list[str] | None = None, expand: bool = True) -> list[dict]:
+    """按字面词 + 同义词组加权召回；字面零命中时可用模型扩展再试一次。
+
+    query 为空时按最近更新返回。模型扩展只在零命中时触发，未配置或失败时
+    静默降级，无模型路径与纯字面保持一致；命中项的 expanded 字段标注本次扩展词。
+    """
+    store.init()
+    limit = max(1, min(50, int(limit or 8)))
+    where, args = [], []
+    scope = (scope or "").strip()
+    if scope:
+        where.append("scope=?")
+        args.append(scope)
+    kind_list = [k for k in (kinds or []) if k in KINDS]
+    if kind_list:
+        where.append("kind IN (%s)" % ",".join("?" for _ in kind_list))
+        args.extend(kind_list)
+    sql = "SELECT * FROM memory"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY updated_at DESC LIMIT 500"
+    rows = [_row(r) for r in store.conn().execute(sql, args).fetchall()]
+
+    terms = _query_terms(query)
+    if not terms:
+        return rows[:limit]
+
+    hit = _rank(rows, terms, limit)
+    if not hit and expand:
+        words = _expand_query(query)
+        if words:
+            for w in words:
+                terms.setdefault(w, _EXPAND_WEIGHT)
+            hit = _rank(rows, terms, limit)
+            if hit:
+                for r in hit:
+                    r["expanded"] = list(words)
+                LOG.info("记忆召回：字面零命中，模型扩展「%s」后命中 %d 条",
+                         "、".join(words), len(hit))
 
     if hit:
+        now = time.strftime("%Y-%m-%d %H:%M:%S")
         with store.tx() as c:
             for r in hit:
                 c.execute(

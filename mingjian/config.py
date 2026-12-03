@@ -66,6 +66,9 @@ class Config:
     llm_model: str = ""
     llm_timeout: float = 90.0
 
+    # 记忆召回（可选模型增强）：字面零命中时用模型扩展近义说法；无模型自动跳过
+    memory_expand: bool = True
+
     # 数据库（可选）。留空则使用 data/mingjian.db；支持 sqlite / postgresql / mysql
     db_url: str = ""
 
@@ -113,6 +116,8 @@ def load() -> Config:
         "LLM_KEY": ("llm_key", str),
         "LLM_MODEL": ("llm_model", str),
         "DB_URL": ("db_url", str),
+        "MEMORY_EXPAND": ("memory_expand",
+                          lambda v: v.strip().lower() not in ("0", "false", "no", "off")),
         "OCR_CMD": ("ocr_cmd", str),
         "OCR_LANG": ("ocr_lang", str),
         "OCR_TIMEOUT": ("ocr_timeout", float),

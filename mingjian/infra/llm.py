@@ -42,10 +42,12 @@ def available() -> bool:
     return CFG.llm_enabled
 
 
-def chat(messages: list[dict], *, temperature: float = 0.2, max_tokens: int = 1600) -> str:
+def chat(messages: list[dict], *, temperature: float = 0.2, max_tokens: int = 1600,
+         timeout: float | None = None) -> str:
     if not CFG.llm_enabled:
         raise RuntimeError("未配置模型")
-    return chat_with(CFG.llm_base, CFG.llm_key, CFG.llm_model, CFG.llm_timeout,
+    return chat_with(CFG.llm_base, CFG.llm_key, CFG.llm_model,
+                     CFG.llm_timeout if timeout is None else timeout,
                      messages, temperature=temperature, max_tokens=max_tokens)
 
 

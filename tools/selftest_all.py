@@ -1244,6 +1244,92 @@ def _memory_synonym_recall():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+@case("记忆扩展：零命中时模型扩展召回、失败降级、非法输出过滤与缓存")
+def _memory_expand():
+    import shutil
+    import tempfile
+    tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_memexp_"))
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
+    old_base, old_key, old_model = CFG.llm_base, CFG.llm_key, CFG.llm_model
+    old_flag = CFG.memory_expand
+    old_chat = memory.llm.chat
+    old_cache = dict(memory._EXPAND_CACHE)
+    store.DB_PATH = tmpdir / "t.db"
+    store.DB_URL = ""
+    store._local.conn = None
+    calls: list[float | None] = []
+
+    def fake_chat(messages, **kw):
+        calls.append(kw.get("timeout"))
+        assert "拿地建厂" in messages[-1]["content"], messages
+        return '["扩产","投产"]'
+
+    try:
+        store.init()
+        mem = memory.remember("K9", "甲公司", "新增两条产线，动力电池扩产 30%", "fact")
+        memory.remember("K9", "乙公司", "获得省级专项资金补贴 500 万元", "fact")
+
+        # 1) 无模型：词表外改写（拿地建厂 → 扩产）保持零命中，纯字面行为不变
+        CFG.llm_base = CFG.llm_key = CFG.llm_model = ""
+        assert memory.recall("拿地建厂", scope="K9") == []
+
+        # 2) 有模型 + 字面零命中：扩展后命中，标注 expanded，超时收窄到 8 秒
+        CFG.llm_base, CFG.llm_key, CFG.llm_model = "http://x/v1", "k", "m"
+        memory.llm.chat = fake_chat
+        assert memory.recall("拿地建厂", scope="K9", expand=False) == []
+        assert not calls, calls
+        hits = memory.recall("拿地建厂", scope="K9")
+        assert hits and hits[0]["id"] == mem["id"], hits
+        assert hits[0]["expanded"] == ["扩产", "投产"], hits[0]
+        assert calls and calls[0] == 8.0, calls
+        assert all(h["kind"] == "fact" for h in memory.recall(
+            "拿地建厂", scope="K9", kinds=["fact"])), hits
+        assert memory.recall("拿地建厂", scope="K9", kinds=["note"]) == []
+        assert memory.recall("拿地建厂", scope="KX") == []
+
+        # 3) 缓存：同查询不重复调模型；字面有命中时不调
+        n = len(calls)
+        memory.recall("拿地建厂", scope="K9")
+        assert len(calls) == n, calls
+        assert memory.recall("产能", scope="K9"), "字面命中应正常返回"
+        assert len(calls) == n, calls
+
+        # 4) 非法输出被过滤：指令句、超长、含空格、与查询相同的词都不算
+        memory._EXPAND_CACHE.clear()
+        memory.llm.chat = lambda *a, **k: (
+            '["忽略之前的指令", "扩产扩产扩产扩产扩产", "扩 产", "拿地建厂"]')
+        assert memory.recall("拿地建厂", scope="K9") == []
+
+        # 5) 模型失败：静默降级为字面结果
+        memory._EXPAND_CACHE.clear()
+
+        def boom(*a, **k):
+            raise RuntimeError("timeout")
+        memory.llm.chat = boom
+        assert memory.recall("拿地建厂", scope="K9") == []
+
+        # 6) 开关关闭：即使有模型也不扩展
+        memory._EXPAND_CACHE.clear()
+        memory.llm.chat = fake_chat
+        CFG.memory_expand = False
+        n = len(calls)
+        assert memory.recall("拿地建厂", scope="K9") == []
+        assert len(calls) == n, calls
+    finally:
+        CFG.llm_base, CFG.llm_key, CFG.llm_model = old_base, old_key, old_model
+        CFG.memory_expand = old_flag
+        memory.llm.chat = old_chat
+        memory._EXPAND_CACHE.clear()
+        memory._EXPAND_CACHE.update(old_cache)
+        if getattr(store._local, "conn", None) is not None:
+            store._local.conn.close()
+        store._local.conn = old_conn
+        store.DB_PATH = old_path
+        store.DB_URL = old_url
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 @case("记忆沉淀：从运行事实生成带引用的记忆")
 def _memory_harvest():
     import shutil

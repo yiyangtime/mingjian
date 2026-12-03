@@ -15,6 +15,7 @@
   "llm_model": "",
   "llm_timeout": 90.0,
   "db_url": "",
+  "memory_expand": true,
   "ocr_cmd": "",
   "ocr_lang": "chi_sim+eng",
   "ocr_timeout": 20.0,

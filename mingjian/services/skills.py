@@ -87,22 +87,27 @@ def _policy_scan(_args: dict) -> dict:
 def _metric_query(args: dict) -> dict:
     from ..infra.sources import cninfo
     company = args["company"]
-    ent = cninfo.resolve(company) or {"short_name": company, "code": "", "market": ""}
-    out = metrics.query(company, ent, args["metric"], int(args.get("periods") or 4))
-    out["entity"] = {"short_name": ent.get("short_name"), "code": ent.get("code")}
+    ent = cninfo.resolve(company) or {
+        "short_name": company, "code": "", "market": ""}
+    out = metrics.query(
+        company, ent, args["metric"], int(args.get("periods") or 4))
+    out["entity"] = {"short_name": ent.get(
+        "short_name"), "code": ent.get("code")}
     return out
 
 
 def _memory_recall(args: dict) -> dict:
     items = memory.recall(args.get("query") or "", args.get("scope") or "",
-                          int(args.get("limit") or 8))
+                          int(args.get("limit") or 8),
+                          expand=bool(args.get("expand", True)))
     return {"count": len(items), "items": items}
 
 
 def _memory_remember(args: dict) -> dict:
     refs = args.get("refs") or []
     if isinstance(refs, str):
-        refs = [x.strip() for x in refs.replace("，", ",").split(",") if x.strip()]
+        refs = [x.strip() for x in refs.replace(
+            "，", ",").split(",") if x.strip()]
     return memory.remember(args.get("scope") or "global", args.get("key") or "",
                            args["content"], args.get("kind") or "note",
                            refs=refs, source=args.get("source") or "skill",
@@ -140,9 +145,10 @@ _REGISTRY: list[dict] = [
             "periods": _f("number", "报告期数", min=1, max=12, default=4)},
            _metric_query),
     _skill("memory.recall", "记忆召回", "query", "none",
-           "按关键词召回已有记忆，命中会计入使用次数。",
+           "按关键词召回已有记忆，字面零命中时可用模型扩展近义说法；命中会计入使用次数。",
            {"query": _f("string", "检索词（公司名、指标、口径）", max_len=120),
             "scope": _f("string", "限定作用域（实体 key）", max_len=120),
+            "expand": _f("boolean", "字面零命中时允许模型扩展近义说法", default=True),
             "limit": _f("number", "返回条数", min=1, max=20, default=8)},
            _memory_recall),
     _skill("memory.remember", "写入记忆", "write", "write",

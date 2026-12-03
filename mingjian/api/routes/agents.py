@@ -17,11 +17,13 @@ def list_skills():
 
 
 @router.get("/api/research-assistant/memory")
-def list_memory(q: str = "", scope: str = "", kind: str = "", limit: int = 50):
+def list_memory(q: str = "", scope: str = "", kind: str = "", limit: int = 50,
+                expand: bool = True):
     q, scope, kind = q.strip(), scope.strip(), kind.strip()
     limit = max(1, min(200, limit))
     if q:
-        items = memory.recall(q, scope, limit=max(limit * 3, 20))
+        items = memory.recall(q, scope, limit=max(
+            limit * 3, 20), expand=expand)
         if kind:
             items = [x for x in items if x.get("kind") == kind][:limit]
         total = len(items)
@@ -45,7 +47,7 @@ def run_skill(data: dict | None = Body(default=None)):
         raise HTTPException(500, f"技能执行失败：{type(e).__name__}: {e}")
     store.add_audit("", "", "skill_run", name,
                     reason=f"{skills.brief(args)}｜{'成功' if res.get('ok') else '失败'}"
-                           f"｜{res.get('elapsed_ms')}ms", actor="业务用户")
+                    f"｜{res.get('elapsed_ms')}ms", actor="业务用户")
     return res
 
 
@@ -145,7 +147,8 @@ def write_memory(data: dict | None = Body(default=None)):
     data = data or {}
     try:
         item = memory.remember(data.get("scope") or "global", data.get("key") or "",
-                               data.get("content") or "", data.get("kind") or "note",
+                               data.get("content") or "", data.get(
+                                   "kind") or "note",
                                refs=data.get("refs") or [],
                                source=data.get("source") or "manual",
                                confidence=data.get("confidence"))
