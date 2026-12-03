@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import AppHeader from '../../shared/components/AppHeader.vue'
+import PageHeader from '../../shared/components/PageHeader.vue'
 import AppModal from '../../shared/components/AppModal.vue'
 import { api } from '../../shared/api'
 import { toast } from '../../shared/composables/toast'
@@ -21,16 +22,16 @@ import RunTimeline from './components/RunTimeline.vue'
 
 // 我方基线的 11 个字段与 /api/company/subject 一一对应，备注独占两列
 const SELF_FIELDS = [
-  { k: 'name', label: '企业名称', ph: '如 苏州某某精密传动有限公司' },
-  { k: 'region', label: '所在地', ph: '苏州' },
-  { k: 'industry', label: '行业', ph: '工业机器人零部件' },
-  { k: 'products', label: '主营产品', ph: '谐波减速器,精密行星减速机' },
-  { k: 'process', label: '关键工艺', ph: '柔轮齿形加工' },
-  { k: 'capacity', label: '产能与产线', ph: '年产 12 万台' },
-  { k: 'price_band', label: '价格带', ph: '800—2600 元/台' },
-  { k: 'customers', label: '主要客户行业', ph: '机器人本体厂' },
-  { k: 'channels', label: '销售渠道', ph: '直销+区域代理' },
-  { k: 'scale', label: '营收规模档', ph: '3—5 亿元' },
+  { k: 'name', label: '企业名称' },
+  { k: 'region', label: '所在地' },
+  { k: 'industry', label: '行业' },
+  { k: 'products', label: '主营产品' },
+  { k: 'process', label: '关键工艺' },
+  { k: 'capacity', label: '产能与产线' },
+  { k: 'price_band', label: '价格带' },
+  { k: 'customers', label: '主要客户行业' },
+  { k: 'channels', label: '销售渠道' },
+  { k: 'scale', label: '营收规模档' },
 ] as const
 
 const route = useRoute()
@@ -361,7 +362,7 @@ async function searchEntity(kw: string): Promise<void> {
   } catch (e) {
     if (seq !== pkSeq) return
     pkItems.value = []
-    pkErr.value = (e as Error).message
+    pkErr.value = (e as Error).message || '检索接口不可用'
   } finally {
     if (seq === pkSeq) pkBusy.value = false
   }
@@ -407,6 +408,7 @@ function unpick(name: string): void {
 function pickManual(): void {
   const kw = pkQ.value.trim()
   if (!kw) return
+  pkErr.value = ''
   togglePick({ name: kw })
   pkQ.value = ''
 }
@@ -785,11 +787,13 @@ onBeforeUnmount(() => {
   <AppHeader :task="runId || undefined" />
 
   <div class="wrap">
+    <PageHeader title="竞品追踪" />
+
     <!-- 1 配置 -->
     <div v-if="stage === 1">
       <section class="card">
         <div class="sec-h">
-          <h3>竞品追踪 · 任务配置</h3>
+          <h3>任务配置</h3>
         </div>
         <div class="pad">
           <div class="mon-top">
@@ -799,7 +803,7 @@ onBeforeUnmount(() => {
                 <div class="fl">回溯天数</div>
                 <input v-model.number="days" type="number" min="3" max="365" class="fi-days">
               </div>
-              <button class="btn btn-primary" :disabled="running" @click="start">生成追踪报告</button>
+              <button class="btn btn-primary" :disabled="running || companies.length < 2" @click="start">生成追踪报告</button>
             </div>
           </div>
           <MonitorTableCard
@@ -819,13 +823,13 @@ onBeforeUnmount(() => {
           <div class="row">
             <div class="grow-sm">
               <div class="fl">品类词</div>
-              <input v-model="dscTerms" type="text" class="fi" placeholder="如 谐波减速器、工业机器人伺服">
+              <input v-model="dscTerms" type="text" class="fi" placeholder="品类词">
             </div>
             <div>
               <div class="fl">所在地</div>
-              <input v-model="dscRegion" type="text" class="fi region" placeholder="苏州">
+              <input v-model="dscRegion" type="text" class="fi region" placeholder="所在地">
             </div>
-            <button class="btn btn-primary btn-sm" :disabled="dscBusy" @click="runDiscover">
+            <button class="btn btn-primary btn-sm" :disabled="dscBusy || !dscTerms.trim()" @click="runDiscover">
               <span v-if="dscBusy" class="spin"></span>找线索
             </button>
           </div>
@@ -847,7 +851,7 @@ onBeforeUnmount(() => {
               </a>
             </div>
             <div v-for="(n, i) in dsc.notes || []" :key="i" class="note-line">· {{ n }}</div>
-            <div v-if="!(dsc.candidates || []).length && !(dsc.notes || []).length" class="note-line">没有抽出候选企业。</div>
+            <div v-if="!(dsc.candidates || []).length && !(dsc.notes || []).length" class="note-line">暂无候选企业</div>
           </div>
         </div>
       </section>
@@ -862,7 +866,7 @@ onBeforeUnmount(() => {
           <div class="selfgrid">
             <div v-for="f in SELF_FIELDS" :key="f.k">
               <div class="fl">{{ f.label }}</div>
-              <input v-model="selfForm[f.k]" type="text" class="fi" :placeholder="f.ph">
+              <input v-model="selfForm[f.k]" type="text" class="fi">
             </div>
             <div class="span2">
               <div class="fl">补充说明</div>
@@ -887,7 +891,7 @@ onBeforeUnmount(() => {
           >
           <span v-if="pkBusy" class="pk-busy">检索中…</span>
         </div>
-        <div v-if="pkErr" class="pk-err">搜索失败：{{ pkErr }}。可直接手动添加。</div>
+        <div v-if="pkErr" class="pk-err">搜索失败：{{ pkErr }}</div>
 
         <div v-if="pkPicked.length" class="pk-sel">
           <span class="pk-sellabel">待加入</span>
@@ -902,7 +906,9 @@ onBeforeUnmount(() => {
           <div
             v-for="it in pkItems" :key="it.code || it.name" class="pk-row"
             :class="{ on: isPicked(it.name), added: hasMonitor(it.name) }"
+            role="button" tabindex="0" :aria-pressed="isPicked(it.name)"
             @click="togglePick(it)"
+            @keydown.enter.prevent="togglePick(it)" @keydown.space.prevent="togglePick(it)"
           >
             <div class="pk-main">
               <b>{{ it.name }}</b>
@@ -918,17 +924,17 @@ onBeforeUnmount(() => {
             <span class="pk-act">{{ isPicked(it.name) ? '已选' : hasMonitor(it.name) ? '已加入' : '加入' }}</span>
           </div>
           <div
-            v-if="!pkBusy && pkQ.trim() && !pkExact && !pkErr
+            v-if="!pkBusy && pkQ.trim() && !pkExact
               && !isPicked(pkQ.trim()) && !hasMonitor(pkQ.trim())"
             class="pk-tip"
           >
-            <span v-if="!pkItems.length">未匹配到公开档案</span>
+            <span v-if="!pkItems.length && !pkErr">未匹配到公开档案</span>
             <button type="button" class="btn btn-ghost btn-xs" @click="pickManual">添加「{{ pkQ.trim() }}」</button>
           </div>
         </div>
 
         <div v-if="pkSuggest.length" class="pk-sug">
-          <div class="pk-sh">最近追踪跑过的公司</div>
+          <span class="pk-suglabel">最近追踪</span>
           <button
             v-for="s in pkSuggest" :key="s" type="button" class="pk-sugbtn"
             @click="togglePick({ name: s })"
@@ -964,7 +970,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="mf wide">
             <label>所处产业</label>
-            <input v-model.trim="monForm.industry" class="fi" type="text" placeholder="如 电力设备-电池">
+            <input v-model.trim="monForm.industry" class="fi" type="text" placeholder="所处产业">
           </div>
           <div class="mf wide">
             <label>主营 / 备注</label>
@@ -976,7 +982,7 @@ onBeforeUnmount(() => {
           </div>
           <div class="mf wide">
             <label>官网</label>
-            <input v-model.trim="monForm.website" class="fi" type="text" placeholder="example.com，点补全时也会自动尝试获取">
+            <input v-model.trim="monForm.website" class="fi" type="text" placeholder="example.com">
           </div>
         </div>
         <template #footer>
@@ -1013,10 +1019,10 @@ onBeforeUnmount(() => {
 
       <section class="card section-gap">
         <div class="tabs">
-          <div class="seg">
-            <div class="seg-i" :class="{ on: tab === 'report' }" @click="tab = 'report'">追踪报告</div>
-            <div class="seg-i" :class="{ on: tab === 'diff' }" @click="tab = 'diff'">横向对比</div>
-            <div class="seg-i" :class="{ on: tab === 'src' }" @click="tab = 'src'">来源与证据</div>
+          <div class="seg" role="tablist">
+            <div class="seg-i" :class="{ on: tab === 'report' }" role="tab" :aria-selected="tab === 'report'" tabindex="0" @click="tab = 'report'" @keydown.enter.prevent="tab = 'report'" @keydown.space.prevent="tab = 'report'">追踪报告</div>
+            <div class="seg-i" :class="{ on: tab === 'diff' }" role="tab" :aria-selected="tab === 'diff'" tabindex="0" @click="tab = 'diff'" @keydown.enter.prevent="tab = 'diff'" @keydown.space.prevent="tab = 'diff'">横向对比</div>
+            <div class="seg-i" :class="{ on: tab === 'src' }" role="tab" :aria-selected="tab === 'src'" tabindex="0" @click="tab = 'src'" @keydown.enter.prevent="tab = 'src'" @keydown.space.prevent="tab = 'src'">来源与证据</div>
           </div>
         </div>
 
@@ -1062,9 +1068,9 @@ onBeforeUnmount(() => {
                 </tr>
               </tbody>
             </table>
-            <div v-else class="empty" style="padding: 14px">本期无有效事实。</div>
+            <div v-else class="empty" style="padding: 14px">暂无有效事实</div>
           </div>
-          <div v-if="!packs.length" class="empty">本页只保留了报告正文；明细需重新运行。</div>
+          <div v-if="!packs.length" class="empty">暂无明细</div>
         </div>
       </section>
 
@@ -1080,18 +1086,14 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.wrap { width: 100%; margin: 0; padding: 26px clamp(20px, 2.4vw, 40px) 72px; }
-.section-gap { margin-top: 18px; }
-.pad { padding: 18px 22px 20px; }
+.wrap { width: 100%; max-width: 1560px; margin: 0 auto; padding: 24px clamp(20px, 2.4vw, 40px) 72px; }
+.section-gap { margin-top: 16px; }
+.pad { padding: 18px 20px 20px; }
 .row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
 .grow-sm { flex: 1; min-width: 260px; }
-.fl { font-size: 12px; color: var(--mute); margin-bottom: 6px; letter-spacing: .02em; }
-.fi {
-  width: 100%; border: 1px solid #E4E7EC; border-radius: 9px; padding: 10px 12px;
-  font-size: 13px; font-family: inherit; outline: none; color: var(--ink); background: #fff;
-}
-.fi:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(26, 109, 213, .10); }
-.fi-days { width: 110px; font-size: 14px; }
+.fl { font-size: 12px; color: var(--mute); margin-bottom: 6px; letter-spacing: 0; }
+.fi { width: 100%; }
+.fi-days { width: 110px; font-size: 13.5px; }
 
 /* 监测对象：列表（公司名 / 类型 / 产业） */
 .mon-top {
@@ -1147,8 +1149,8 @@ onBeforeUnmount(() => {
 .pk-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
 .pk-main b { font-size: 13px; font-weight: 550; }
 .pk-main small { font-size: 11px; color: var(--mute); font-variant-numeric: tabular-nums; }
-.pk-mk { font-size: 10.5px; color: #1D4ED8; background: #EFF3FF; border-radius: 4px; padding: 1px 6px; }
-.pk-manual { color: #475467; background: #F2F4F7; }
+.pk-mk { font-size: 10.5px; color: var(--accent); background: var(--accent-soft); border-radius: 4px; padding: 1px 6px; }
+.pk-manual { color: var(--sub); background: #F1F3F6; }
 .pk-reg { color: #0E7490; background: #ECFEFF; }
 .pk-off { font-size: 10.5px; color: var(--err); background: var(--err-soft); border-radius: 4px; padding: 1px 6px; }
 .pk-act { flex: none; font-size: 11.5px; color: var(--accent); }
@@ -1156,7 +1158,7 @@ onBeforeUnmount(() => {
 .pk-tip { font-size: 11.5px; color: var(--mute); line-height: 1.8; padding: 10px 10px 2px; }
 .pk-tip .btn { margin-left: 4px; }
 .pk-sug { margin-top: 14px; border-top: 1px dashed var(--line); padding-top: 10px; }
-.pk-sh { font-size: 11px; color: var(--mute); margin-bottom: 7px; }
+.pk-suglabel { display: inline-block; margin: 0 8px 6px 0; font-size: 11.5px; color: var(--mute); }
 .pk-sugbtn {
   border: 1px dashed #D5DBE3; background: #fff; border-radius: 7px;
   padding: 4px 10px; font-size: 11.5px; color: var(--sub); cursor: pointer; margin: 0 6px 6px 0;
@@ -1169,25 +1171,25 @@ onBeforeUnmount(() => {
 
 .sec-h {
   display: flex; align-items: center; gap: 10px; padding: 16px 20px;
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--line); flex-wrap: wrap;
 }
-.sec-h h3 { margin: 0; font-size: 14.5px; font-weight: 650; }
+.sec-h h3 { margin: 0; font-size: 15px; font-weight: 600; }
 .sec-h .note { font-size: 12px; color: var(--mute); margin-left: auto; }
 .sec-h .btn { flex: 0 0 auto; }
 
 .dsc-out { margin-top: 14px; }
-.dsc-out .meta { font-size: 11.5px; color: var(--mute); margin-bottom: 8px; }
-.cand { padding: 10px 0; border-bottom: 1px solid #F1F3F6; }
+.dsc-out .meta { font-size: 12px; color: var(--mute); margin-bottom: 8px; }
+.cand { padding: 10px 0; border-bottom: 1px solid #F2F4F7; }
 .cand-h { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .cand-h b { font-size: 13px; }
-.listed { padding: 1px 6px; border-radius: 4px; background: #EFF3FF; color: #1D4ED8; font-size: 10.5px; }
-.unlisted { padding: 1px 6px; border-radius: 4px; background: #F3F4F6; color: #6B7280; font-size: 10.5px; }
+.listed { padding: 1px 6px; border-radius: var(--radius-xs); background: var(--accent-soft); color: var(--accent); font-size: 10.5px; }
+.unlisted { padding: 1px 6px; border-radius: var(--radius-xs); background: #F1F3F6; color: var(--sub); font-size: 10.5px; }
 .cand-h .mute { font-size: 11.5px; color: var(--mute); }
 .cand-h .btn { margin-left: auto; }
-.quote-line { font-size: 12px; color: #4B5563; margin-top: 6px; line-height: 1.7; }
-.ev-link { font-size: 11.5px; color: var(--accent); text-decoration: none; }
+.quote-line { font-size: 12px; color: var(--sub); margin-top: 6px; line-height: 1.7; }
+.ev-link { font-size: 12px; color: var(--accent); text-decoration: none; }
 .ev-link:hover { text-decoration: underline; }
-.note-line { font-size: 11.5px; color: var(--mute); margin-top: 8px; line-height: 1.7; }
+.note-line { font-size: 12px; color: var(--mute); margin-top: 8px; line-height: 1.7; }
 
 .selfgrid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 .selfgrid .span2 { grid-column: span 2; }
@@ -1198,31 +1200,32 @@ onBeforeUnmount(() => {
 
 .stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; margin-top: 20px; }
 @media (max-width: 860px) { .stats { grid-template-columns: repeat(2, 1fr); } }
-.sbox { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow-card); }
-.sbox .k { font-size: 12px; color: var(--mute); }
-.sbox .v { font-size: 26px; font-weight: 680; margin-top: 4px; letter-spacing: -.5px; }
-.sbox .v small { font-size: 11.5px; font-weight: 500; color: var(--mute); margin-left: 3px; }
+.sbox { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; box-shadow: var(--shadow-card); }
+.sbox .k { font-size: 12.5px; color: var(--sub); }
+.sbox .v { font-size: 26px; font-weight: 600; margin-top: 4px; letter-spacing: -.02em; }
+.sbox .v small { font-size: 12px; font-weight: 500; color: var(--mute); margin-left: 3px; }
 
-.tabs { display: flex; padding: 12px 20px 0; }
-.report-wrap { padding: 22px 30px 26px; }
+.tabs { display: flex; padding: 14px 20px; border-bottom: 1px solid var(--line); }
+.report-wrap { padding: 24px 32px 28px; }
+.report-wrap .md { max-width: 860px; margin: 0 auto; }
 
 .src-table { width: 100%; border-collapse: collapse; }
 
 .pack { margin-bottom: 20px; }
-.pack-h { font-size: 13.5px; font-weight: 650; margin-bottom: 8px; }
+.pack-h { font-size: 13.5px; font-weight: 600; margin-bottom: 8px; }
 .pack-meta { font-weight: 400; color: var(--mute); font-size: 11.5px; margin-left: 8px; }
-.src-table th, .src-table td { padding: 8px 10px; text-align: left; font-size: 12.5px; vertical-align: top; }
+.src-table th, .src-table td { padding: 9px 10px; text-align: left; font-size: 12.5px; vertical-align: top; }
 .src-table th {
-  background: #FAFBFC; border-bottom: 1px solid var(--line); color: var(--mute);
-  font-size: 11.5px; font-weight: 500; white-space: nowrap;
+  background: #F9FAFB; border-bottom: 1px solid var(--line); color: var(--mute);
+  font-size: 12px; font-weight: 600; white-space: nowrap;
 }
-.src-table td { border-bottom: 1px solid #F1F3F6; }
+.src-table td { border-bottom: 1px solid #F2F4F7; }
 .src-table .fid { color: var(--mute); font-size: 11.5px; white-space: nowrap; }
-.src-table .s { font-size: 11.5px; color: #5F6672; }
-.src-table .s a { color: #1D4ED8; text-decoration: none; }
+.src-table .s { font-size: 12px; color: var(--sub); }
+.src-table .s a { color: var(--accent); text-decoration: none; }
 .src-table .s a:hover { text-decoration: underline; }
-.src-table .s .mute { color: #9AA1AA; }
-.src-table .q { font-size: 11.5px; color: var(--mute); line-height: 1.7; }
+.src-table .s .mute { color: var(--mute); }
+.src-table .q { font-size: 12px; color: var(--mute); line-height: 1.7; }
 .src-table .cf { text-align: right; font-variant-numeric: tabular-nums; }
 
 .acts { display: flex; gap: 10px; align-items: center; margin-top: 18px; flex-wrap: wrap; }
@@ -1231,5 +1234,4 @@ onBeforeUnmount(() => {
   .wrap { padding: 20px 16px 48px; }
   .pad { padding: 16px 18px; }
   .mon-tools { width: 100%; justify-content: space-between; }
-}
-</style>
+}</style>

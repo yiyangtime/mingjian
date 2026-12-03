@@ -42,7 +42,7 @@ const emit = defineEmits<{
             v-if="siteUrl(m.website)" :href="siteUrl(m.website)" target="_blank"
             rel="noopener noreferrer" :title="m.website"
           >{{ siteLabel(m.website) }}</a>
-          <span v-else class="none" title="编辑监测对象可补填官网">—</span>
+          <span v-else class="none">—</span>
         </span>
         <span class="mc-act">
           <button type="button" class="btn btn-ghost btn-xs" @click="emit('edit', m)">编辑</button>
@@ -64,28 +64,28 @@ const emit = defineEmits<{
 <style scoped>
 .mon-box {
   display: flex; align-items: flex-start; gap: 12px;
-  border: 1px solid var(--line-strong); border-radius: 12px; background: #fff;
-  padding: 0 12px 0 0; min-height: 46px; overflow: hidden; box-shadow: var(--shadow-card);
+  border: 1px solid var(--line); border-radius: 10px; background: #fff;
+  padding: 0 12px 0 0; min-height: 46px; overflow: hidden;
 }
 .mon-table { flex: 1; min-width: 0; overflow-x: auto; }
 .mon-tr {
   display: grid;
   grid-template-columns: minmax(160px, 1.5fr) 132px minmax(120px, 1fr) minmax(120px, 1fr) 96px;
   gap: 12px; align-items: center; min-width: 680px;
-  padding: 10px 12px; border-bottom: 1px solid #F1F3F6; font-size: 13px;
+  padding: 11px 12px; border-bottom: 1px solid #F2F4F7; font-size: 13px;
 }
 .mon-tr:last-child { border-bottom: none; }
-.mon-tr:not(.mon-th):hover { background: #FBFCFE; }
+.mon-tr:not(.mon-th):hover { background: #FAFBFC; }
 .mon-th {
-  font-size: 11.5px; color: var(--mute); font-weight: 550; background: #F8FAFC;
-  border-bottom: 1px solid var(--line); padding-top: 9px; padding-bottom: 9px;
+  font-size: 12px; color: var(--mute); font-weight: 600; background: #F9FAFB;
+  border-bottom: 1px solid var(--line); padding-top: 10px; padding-bottom: 10px;
 }
 .mc-name { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .mc-name b { font-size: 13.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mc-name small { font-size: 10.5px; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.mtag { display: inline-block; font-size: 11px; border-radius: 5px; padding: 2px 7px; white-space: nowrap; }
-.mtag.listed { color: #1D4ED8; background: #EFF3FF; }
-.mtag.unlisted { color: #5B6472; background: #F2F4F7; }
+.mc-name small { font-size: 11px; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mtag { display: inline-block; font-size: 11px; border-radius: var(--radius-xs); padding: 2px 7px; white-space: nowrap; }
+.mtag.listed { color: var(--accent); background: var(--accent-soft); }
+.mtag.unlisted { color: #5B6472; background: #F1F3F6; }
 .mc-ind { color: var(--sub); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mc-site { min-width: 0; display: flex; align-items: center; }
 .mc-site a {

@@ -95,8 +95,6 @@ onMounted(load)
 </template>
 
 <style scoped>
-.card-h { padding: 14px 18px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.card-h h3 { margin: 0; font-size: 14.5px; font-weight: 650; }
 .cnt { font-size: 11.5px; color: var(--mute); }
 .refresh { margin-left: auto; }
 .slist { padding: 4px 20px 10px; }

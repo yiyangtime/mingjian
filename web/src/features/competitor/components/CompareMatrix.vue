@@ -53,7 +53,7 @@ defineProps<{
 .mtx { overflow: auto; }
 .mtx table { width: 100%; border-collapse: collapse; }
 .mtx th, .mtx td { padding: 11px 13px; border-bottom: 1px solid #F1F3F6; font-size: 13px; }
-.mtx th { background: #F8FAFC; color: var(--mute); font-size: 12px; font-weight: 600; text-align: left; white-space: nowrap; }
+.mtx th { background: #F9FAFB; color: var(--mute); font-size: 12px; font-weight: 600; text-align: left; white-space: nowrap; }
 .mtx th.c, .mtx td.c { text-align: center; }
 .mtx .self-col { background: #FFFBF0; border-bottom-color: #F0E2BE; color: #8A6A1F; font-weight: 600; }
 .self-sub { font-weight: 400; font-size: 10.5px; color: #B08948; margin-top: 2px; }

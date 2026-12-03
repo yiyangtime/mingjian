@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppHeader from '../../shared/components/AppHeader.vue'
+import PageHeader from '../../shared/components/PageHeader.vue'
 import SlideDrawer from '../../shared/components/SlideDrawer.vue'
 import InputSupply from './components/InputSupply.vue'
 import JudgmentTrail from './components/JudgmentTrail.vue'
@@ -738,16 +739,20 @@ onMounted(() => {
   />
 
   <div class="wrap">
+    <PageHeader title="企业洞察" />
+
     <section class="card hero">
-      <h1>要分析哪家公司？</h1>
       <div class="searchbar">
+        <svg class="search-ico" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7" /><path d="m20 20-3.2-3.2" />
+        </svg>
         <input
           v-model="company" type="text" class="company-input"
-          placeholder="输入公司简称或全称" autocomplete="off"
+          placeholder="公司简称或全称" autocomplete="off"
           aria-label="公司名称"
           @keydown.enter="start"
         >
-        <button class="btn btn-primary btn-lg" :disabled="running" @click="start">
+        <button class="btn btn-primary btn-lg" :disabled="running || !company.trim()" @click="start">
           <span v-if="running" class="spin"></span>{{ running ? '分析中…' : result ? '重新分析' : '开始分析' }}
         </button>
       </div>
@@ -813,7 +818,7 @@ onMounted(() => {
     <!-- 定时任务 -->
     <section class="card section-gap">
       <div class="sec-h">
-        <h3 title="停机期间错过的时点不补跑">定时任务</h3>
+        <h3>定时任务</h3>
       </div>
       <div class="pad">
         <div class="row">
@@ -829,7 +834,7 @@ onMounted(() => {
           </select>
           <input v-model="schedForm.time" type="time">
           <label class="inline-lab">回溯 <input v-model.number="schedForm.days" type="number" min="3" max="365" class="days-input"> 天</label>
-          <button class="btn btn-primary" @click="addSchedule">新建任务</button>
+          <button class="btn btn-primary" :disabled="!schedForm.company.trim()" @click="addSchedule">新建任务</button>
         </div>
         <div class="sched-list">
           <div v-if="!schedLoaded" class="empty" style="padding:14px">加载中…</div>
@@ -888,7 +893,7 @@ onMounted(() => {
         </div>
       </div>
       <div class="logs-h">
-        <span class="follow" :class="{ off: !logFollow }">{{ logFollow ? '日志实时跟随' : '已暂停跟随（向上滚动查看历史）' }}</span>
+        <span class="follow" :class="{ off: !logFollow }">{{ logFollow ? '日志实时跟随' : '已暂停跟随' }}</span>
         <button v-if="!logFollow" class="btn btn-ghost btn-sm" @click="jumpLatest">回到最新</button>
       </div>
       <div ref="logsEl" class="logs logs-box" @scroll="onLogScroll">
@@ -956,7 +961,10 @@ onMounted(() => {
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="f in filteredFacts" :key="f.id" @click="openFact(f.id)">
+                <tr
+                  v-for="f in filteredFacts" :key="f.id" tabindex="0"
+                  @click="openFact(f.id)" @keydown.enter="openFact(f.id)"
+                >
                   <td><span class="fid">{{ f.id }}</span></td>
                   <td><span class="pill" :class="f.type">{{ f.type_label }}</span></td>
                   <td>
@@ -998,7 +1006,7 @@ onMounted(() => {
             <h2>数据缺口与局限</h2>
             <ul>
               <li v-for="g in quality.gaps" :key="g">{{ g }}</li>
-              <li v-if="!quality.gaps.length">未发现明显缺口。</li>
+              <li v-if="!quality.gaps.length">未发现明显缺口</li>
             </ul>
           </div>
         </div>
@@ -1043,70 +1051,72 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.wrap { width: 100%; margin: 0; padding: 26px clamp(20px, 2.4vw, 40px) 72px; }
-.section-gap { margin-top: 18px; }
-.pad { padding: 18px 22px 20px; }
+.wrap { width: 100%; max-width: 1560px; margin: 0 auto; padding: 24px clamp(20px, 2.4vw, 40px) 72px; }
+.section-gap { margin-top: 16px; }
+.pad { padding: 18px 20px 20px; }
 
-.hero { padding: 26px 28px 22px; }
-.hero h1 { margin: 0 0 14px; font-size: 25px; line-height: 1.35; letter-spacing: -.3px; }
+.hero { padding: 20px 22px; }
 .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 
 /* 搜索条：输入框与主按钮合成一个控件，聚焦时整条高亮 */
 .searchbar {
-  display: flex; align-items: center; gap: 10px; padding: 7px;
-  background: #fff; border: 1px solid var(--line-strong); border-radius: 13px;
-  box-shadow: 0 1px 2px rgba(20, 29, 45, .04);
-  transition: border-color .15s, box-shadow .15s;
+  display: flex; align-items: center; gap: 4px; padding: 5px 5px 5px 12px;
+  background: #F9FAFB; border: 1px solid var(--line); border-radius: var(--radius);
+  transition: border-color .15s, box-shadow .15s, background .15s;
 }
-.searchbar:focus-within { border-color: var(--accent); box-shadow: 0 0 0 4px rgba(31, 102, 208, .10); }
+.searchbar:focus-within {
+  border-color: var(--accent); background: #fff;
+  box-shadow: var(--focus-ring);
+}
+.search-ico { flex: none; color: var(--mute); }
 .searchbar .company-input {
-  flex: 1; min-width: 200px; font-size: 15.5px; padding: 8px 12px;
-  border: none; background: transparent; border-radius: 8px;
+  flex: 1; min-width: 200px; font-size: 15px; padding: 8px 10px; height: 42px;
+  border: none; background: transparent; border-radius: var(--radius-sm); box-shadow: none;
 }
 .searchbar .company-input:hover { border-color: transparent; }
 .searchbar .company-input:focus { box-shadow: none; }
 .opt {
   display: flex; gap: 20px; align-items: center; flex-wrap: wrap;
-  margin-top: 18px; padding-top: 16px; border-top: 1px dashed var(--line);
+  margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line);
   font-size: 12.5px; color: var(--sub);
 }
-.opt input[type=number] { width: 76px; padding: 6px 9px; font-size: 13px; }
+.opt input[type=number] { width: 76px; height: 32px; padding: 0 8px; font-size: 13px; }
 @media (max-width: 640px) {
-  .hero { padding: 20px 18px; }
-  .hero h1 { font-size: 21px; }
-  .searchbar { flex-direction: column; align-items: stretch; padding: 10px; }
+  .hero { padding: 16px; }
+  .searchbar { flex-direction: column; align-items: stretch; padding: 10px; gap: 10px; }
+  .search-ico { display: none; }
   .searchbar .btn { width: 100%; }
 }
 
 /* 上次运行 */
 .lastrun {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  padding: 12px 16px; border: 1px dashed var(--line-strong); border-radius: 11px; background: #FBFCFE;
+  padding: 12px 16px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: #fff;
 }
-.lr-lab { font-size: 11px; color: var(--mute); }
-.lastrun b { font-size: 13px; }
-.lr-time { font-size: 11.5px; color: var(--sub); }
-.lr-id { font-size: 11px; color: var(--mute); font-family: ui-monospace, Consolas, monospace; }
+.lr-lab { font-size: 11.5px; color: var(--mute); }
+.lastrun b { font-size: 13px; font-weight: 600; }
+.lr-time { font-size: 12px; color: var(--sub); }
+.lr-id { font-size: 11.5px; color: var(--mute); font-family: var(--mono); }
 .lastrun .btn { margin-left: auto; }
 
-.sec-h { display: flex; align-items: center; gap: 10px; padding: 16px 20px; border-bottom: 1px solid var(--line); }
-.sec-h h3 { margin: 0; font-size: 14.5px; font-weight: 650; }
+.sec-h { display: flex; align-items: center; gap: 10px; padding: 16px 20px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.sec-h h3 { margin: 0; font-size: 15px; font-weight: 600; }
 .sec-h .note { font-size: 12px; color: var(--mute); margin-left: auto; }
 .hist-tools { margin-left: auto; display: flex; gap: 8px; align-items: center; }
-.hist-q { width: 190px; padding: 6px 10px !important; font-size: 12.5px !important; }
-.hist-tools select { padding: 6px 8px; font-size: 12.5px; }
+.hist-q { width: 190px; height: 32px; padding: 0 10px !important; font-size: 12.5px !important; }
+.hist-tools select { height: 32px; padding: 0 30px 0 9px; font-size: 12.5px; }
 
-.hist { max-height: 420px; overflow: auto; padding: 10px 16px 14px; display: flex; flex-direction: column; gap: 8px; }
+.hist { max-height: 420px; overflow: auto; padding: 8px 16px 12px; display: flex; flex-direction: column; gap: 6px; }
 .hrow {
-  padding: 11px 14px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer;
-  display: flex; gap: 10px; align-items: center; transition: .12s;
+  padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--radius-sm); cursor: pointer;
+  display: flex; gap: 10px; align-items: center; transition: border-color .12s, background .12s;
 }
-.hrow:hover { border-color: var(--accent-line); background: var(--accent-soft); }
+.hrow:hover { border-color: var(--accent-line); background: #F9FAFB; }
 .hrow:focus-visible { border-color: var(--accent); }
 .h-main { flex: 1; min-width: 0; }
 .hrow .cn { font-size: 13.5px; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .hrow .mt { font-size: 11.5px; color: var(--mute); margin-top: 2px; }
-.h-go { font-size: 11.5px; color: var(--accent); opacity: 0; transition: .12s; }
+.h-go { font-size: 11.5px; color: var(--accent); opacity: 0; transition: opacity .12s; }
 .hrow:hover .h-go, .hrow:focus-visible .h-go { opacity: 1; }
 .hist-foot {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -1119,15 +1129,15 @@ onMounted(() => {
 .sched-list { margin-top: 12px; display: flex; flex-direction: column; gap: 8px; }
 .srow {
   display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
-  border: 1px solid var(--line); border-radius: 9px; padding: 9px 12px;
+  border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 10px 12px;
 }
 .srow .nm { font-size: 13px; font-weight: 550; }
-.srow .mt { font-size: 11.5px; color: var(--mute); margin-top: 1px; }
+.srow .mt { font-size: 11.5px; color: var(--mute); margin-top: 2px; }
 .srow .acts { margin-left: auto; display: flex; gap: 6px; }
 
 .steps { padding: 10px 20px 18px; }
 .prog { display: flex; align-items: center; gap: 12px; padding: 14px 20px 0; }
-.prog-bar { flex: 1; height: 6px; border-radius: 3px; background: #EEF1F5; overflow: hidden; }
+.prog-bar { flex: 1; height: 6px; border-radius: 3px; background: #EDEFF2; overflow: hidden; }
 .prog-bar i { display: block; height: 100%; background: var(--accent); transition: width .3s; }
 .prog-t { font-size: 11.5px; color: var(--mute); white-space: nowrap; }
 .fail {
@@ -1160,15 +1170,15 @@ onMounted(() => {
 .stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; margin-top: 18px; }
 .res-head { margin-top: 24px; display: flex; align-items: flex-end; justify-content: space-between; gap: 12px; }
 .ro-note {
-  margin-top: 12px; padding: 10px 14px; border-radius: 9px;
-  background: var(--warn-soft); color: var(--warn); font-size: 12px; line-height: 1.75;
+  margin-top: 12px; padding: 10px 14px; border-radius: var(--radius-sm);
+  background: var(--warn-soft); color: var(--warn); font-size: 12px; line-height: 1.7;
 }
-.res-head h2 { margin: 0; font-size: 22px; letter-spacing: -.2px; }
+.res-head h2 { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -.02em; }
 .res-meta { margin-top: 4px; font-size: 12px; color: var(--mute); }
 @media (max-width: 860px) { .stats { grid-template-columns: repeat(2, 1fr); } }
-.sbox { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow-card); }
+.sbox { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; box-shadow: var(--shadow-card); }
 .sbox .k { font-size: 12.5px; color: var(--sub); }
-.sbox .v { font-size: 26px; font-weight: 680; margin-top: 4px; letter-spacing: -.5px; }
+.sbox .v { font-size: 26px; font-weight: 600; margin-top: 4px; letter-spacing: -.02em; }
 .sbox .v small { font-size: 12px; font-weight: 500; color: var(--mute); margin-left: 3px; }
 .sbox.g .v { color: var(--ok); }
 
@@ -1188,12 +1198,13 @@ onMounted(() => {
 table { width: 100%; border-collapse: collapse; }
 th, td { padding: 11px 14px; text-align: left; font-size: 13px; vertical-align: top; }
 th {
-  font-size: 12px; color: var(--mute); font-weight: 600; background: #F8FAFC;
+  font-size: 12px; color: var(--mute); font-weight: 600; background: #F9FAFB;
   border-bottom: 1px solid var(--line); position: sticky; top: 0; white-space: nowrap; z-index: 1;
 }
-tbody tr { border-bottom: 1px solid #F1F3F6; cursor: pointer; transition: .1s; }
-tbody tr:hover { background: #F8FAFF; }
-.fid { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; color: var(--accent); font-weight: 600; }
+tbody tr { border-bottom: 1px solid #F2F4F7; cursor: pointer; transition: background .1s; }
+tbody tr:hover { background: #F9FAFB; }
+tbody tr:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; background: #F9FAFB; }
+.fid { font-family: var(--mono); font-size: 11.5px; color: var(--accent); font-weight: 600; }
 .pill.capacity { background: #E8F1FE; color: #1D4ED8; }
 .pill.order { background: #E8F7F1; color: #0E7C5A; }
 .pill.price { background: #FEF4E6; color: #B45309; }
@@ -1208,7 +1219,8 @@ tbody tr:hover { background: #F8FAFF; }
 .src.level { font-size: 11px; }
 .empty-cell { padding: 26px; text-align: center; color: var(--mute); }
 
-.report-wrap { padding: 26px 30px; }
+.report-wrap { padding: 28px 32px; }
+.report-wrap .md { max-width: 860px; margin: 0 auto; }
 .quality h2 { font-size: 16px; margin: 24px 0 10px; padding-bottom: 6px; border-bottom: 1px solid var(--line); }
 .quality h2:first-child { margin-top: 0; }
 .quality table { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; margin-bottom: 8px; }
@@ -1221,8 +1233,8 @@ tbody tr:hover { background: #F8FAFF; }
 .kv .k { color: var(--mute); font-size: 12px; white-space: nowrap; }
 .kv .v { color: var(--ink); line-height: 1.55; }
 .quote {
-  background: #FFFBEA; border: 1px solid #F2E4B8; border-radius: 9px;
-  padding: 13px 15px; font-size: 13px; line-height: 1.8; color: #4A3C10;
+  background: #FFFCF2; border: 1px solid #F0E2B8; border-radius: var(--radius-sm);
+  padding: 14px 16px; font-size: 13px; line-height: 1.8; color: #4A3C10;
 }
 .quote .lb { font-size: 11px; color: #9A7B21; font-weight: 600; margin-bottom: 6px; letter-spacing: .4px; }
 .btn.disabled { opacity: .4; pointer-events: none; }

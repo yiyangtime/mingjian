@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import AppHeader from '../../shared/components/AppHeader.vue'
+import PageHeader from '../../shared/components/PageHeader.vue'
 import { api } from '../../shared/api'
 import { toast } from '../../shared/composables/toast'
 import { confirmAsk } from '../../shared/composables/confirm'
@@ -264,6 +265,8 @@ onMounted(async () => {
   <AppHeader :badge="badgeText" :state="stateText" />
 
   <div class="wrap">
+    <PageHeader title="研究助理" />
+
     <div class="grid">
       <section class="card side">
         <div class="card-h">
@@ -326,7 +329,7 @@ onMounted(async () => {
             </button>
           </div>
 
-          <pre v-if="result" class="out" :class="{ err: !result.ok }">{{ resultText }}</pre>
+          <pre v-if="result" class="out dark-scroll" :class="{ err: !result.ok }">{{ resultText }}</pre>
         </div>
       </section>
     </div>
@@ -350,13 +353,13 @@ onMounted(async () => {
       </div>
 
       <div class="newbar">
-        <input v-model.trim="newMem.scope" type="text" placeholder="作用域（实体 key / global）" spellcheck="false">
+        <input v-model.trim="newMem.scope" type="text" placeholder="作用域" spellcheck="false">
         <input v-model.trim="newMem.key" type="text" placeholder="主题">
         <select v-model="newMem.kind">
           <option v-for="k in memKinds" :key="k" :value="k">{{ KIND_LABEL[k] || k }}</option>
         </select>
         <input v-model.trim="newMem.content" class="wide" type="text" placeholder="记忆内容">
-        <input v-model.trim="newMem.refs" type="text" placeholder="引用 run_id / URL，逗号分隔" spellcheck="false">
+        <input v-model.trim="newMem.refs" type="text" placeholder="引用" spellcheck="false">
         <button class="btn" @click="addMem">写入</button>
       </div>
 
@@ -382,14 +385,12 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.wrap { width: 100%; margin: 0; padding: 26px clamp(20px, 2.4vw, 40px) 72px; }
-.grid { display: grid; grid-template-columns: 400px minmax(0, 1fr); gap: 18px; align-items: start; }
+.wrap { width: 100%; max-width: 1560px; margin: 0 auto; padding: 24px clamp(20px, 2.4vw, 40px) 72px; }
+.grid { display: grid; grid-template-columns: 400px minmax(0, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 1000px) {
   .grid { grid-template-columns: 1fr; }
 }
 
-.card-h { padding: 14px 18px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; }
-.card-h h3 { margin: 0; font-size: 14.5px; font-weight: 650; }
 .cnt { font-size: 11.5px; color: var(--mute); }
 .rt { margin-left: auto; font-size: 11.5px; color: var(--ok); }
 .rt.err { color: var(--err); }
@@ -399,9 +400,9 @@ onMounted(async () => {
 }
 .ktag.warn { background: var(--warn-soft); color: var(--warn); }
 
-.slist { padding: 10px; max-height: calc(100vh - 260px); overflow: auto; }
+.slist { padding: 10px; max-height: calc(100vh - 330px); overflow: auto; }
 .gname {
-  font-size: 11px; color: var(--mute); padding: 12px 10px 6px; letter-spacing: .05em;
+  font-size: 11.5px; font-weight: 600; color: var(--mute); padding: 12px 10px 6px;
   position: sticky; top: 0; background: var(--card); z-index: 1;
 }
 .sitem {
@@ -414,13 +415,13 @@ onMounted(async () => {
 .srow { display: flex; align-items: center; gap: 8px; }
 .sn { font-size: 13px; font-weight: 550; color: var(--ink); }
 .sitem.on .sn { color: var(--accent); }
-.se { margin-left: auto; font-size: 10px; color: var(--mute); }
+.se { margin-left: auto; font-size: 11px; color: var(--mute); }
 .sc {
-  display: block; font-size: 10.5px; color: var(--mute); margin-top: 2px;
-  font-family: ui-monospace, Consolas, monospace;
+  display: block; font-size: 11px; color: var(--mute); margin-top: 2px;
+  font-family: var(--mono);
 }
 
-.body { padding: 22px 24px 26px; }
+.body { padding: 20px 20px 24px; }
 .fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 20px; }
 @media (max-width: 760px) {
   .fields { grid-template-columns: 1fr; }
@@ -432,11 +433,10 @@ onMounted(async () => {
 .nofield { font-size: 12.5px; color: var(--mute); }
 
 .acts { display: flex; align-items: center; gap: 10px; margin-top: 20px; }
-.btn .spin { border-color: rgba(26, 109, 213, .25); border-top-color: var(--accent); }
 
 .out {
-  margin: 18px 0 0; padding: 14px 16px; border-radius: 11px; background: #121A28; color: #D7E2F0;
-  font-size: 12px; line-height: 1.75; max-height: 440px; overflow: auto;
+  margin: 18px 0 0; padding: 14px 16px; border-radius: var(--radius); background: #141B27; color: #D7E2F0;
+  font: 12px/1.8 var(--mono); max-height: 440px; overflow: auto;
   white-space: pre-wrap; word-break: break-word;
 }
 .out.err { color: #FFC9C4; }
@@ -444,11 +444,11 @@ onMounted(async () => {
 .mem { margin-top: 16px; }
 .tools { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .tools input { width: 160px; }
-.tools input.rid { width: 150px; font-family: ui-monospace, Consolas, monospace; }
+.tools input.rid { width: 150px; font-family: var(--mono); }
 .tools select { width: 108px; }
 
 .newbar {
-  display: grid; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--line);
+  display: grid; gap: 10px; padding: 14px 20px; border-bottom: 1px solid var(--line);
   grid-template-columns: 210px 150px 110px minmax(0, 1fr) 220px auto;
   align-items: center; background: #FCFDFE;
 }
@@ -460,7 +460,7 @@ onMounted(async () => {
   .newbar { grid-template-columns: 1fr; }
 }
 
-.mlist { padding: 4px 18px 14px; max-height: calc(100vh - 350px); overflow: auto; }
+.mlist { padding: 4px 20px 14px; max-height: calc(100vh - 420px); overflow: auto; }
 .mitem { display: flex; align-items: flex-start; gap: 12px; padding: 13px 0; border-bottom: 1px solid #F1F3F6; }
 .mitem:last-child { border-bottom: none; }
 .mtag {
@@ -477,7 +477,7 @@ onMounted(async () => {
   font-size: 11.5px; color: var(--mute);
 }
 .mm a { color: var(--accent); text-decoration: none; }
-.mono { font-family: ui-monospace, Consolas, monospace; }
+.mono { font-family: var(--mono); }
 .del {
   flex: none; border: none; background: none; padding: 2px; cursor: pointer;
   font-size: 11.5px; color: var(--mute);

@@ -1,13 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import HelpDrawer from './HelpDrawer.vue'
+import AvatarDialog from './AvatarDialog.vue'
 import NavIcon from './NavIcon.vue'
 import type { NavIconName } from './navIcons'
 import { api } from '../api'
 import { clearUser, session, setUser } from '../api/session'
 import type { SessionUser } from '../api/session'
-import { openHelp } from '../composables/help'
 import { toast } from '../composables/toast'
 import { fileToAvatar } from '../lib/avatar'
 
@@ -36,6 +35,7 @@ const initial = computed(() => (user.value?.name || user.value?.username || '?')
 const menu = ref<HTMLDetailsElement | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 const avatarBusy = ref(false)
+const avatarOpen = ref(false)
 function isOn(to: string): boolean {
   return to === '/' ? path.value === '/' : path.value.startsWith(to)
 }
@@ -54,6 +54,25 @@ function pickAvatar(): void {
   fileInput.value?.click()
 }
 
+function closeMenu(): void {
+  if (menu.value) menu.value.open = false
+}
+
+function onDocClick(e: MouseEvent): void {
+  if (menu.value?.open && !menu.value.contains(e.target as Node)) closeMenu()
+}
+
+function onDocKey(e: KeyboardEvent): void {
+  if (e.key !== 'Escape' || !menu.value?.open) return
+  closeMenu()
+  menu.value.querySelector('summary')?.focus()
+}
+
+function openAiAvatar(): void {
+  closeMenu()
+  avatarOpen.value = true
+}
+
 async function onAvatar(e: Event): Promise<void> {
   const input = e.target as HTMLInputElement
   const file = input.files?.[0]
@@ -64,7 +83,7 @@ async function onAvatar(e: Event): Promise<void> {
     const avatar = await fileToAvatar(file)
     const d = await api.post<{ user: SessionUser }>('/api/auth/avatar', { avatar })
     setUser(d.user)
-    if (menu.value) menu.value.open = false
+    closeMenu()
     toast('头像已更新')
   } catch (err) {
     toast('头像更新失败：' + (err as Error).message)
@@ -88,9 +107,13 @@ async function ping(): Promise<void> {
 onMounted(() => {
   ping()
   pingTimer = window.setInterval(ping, 60000)
+  document.addEventListener('click', onDocClick)
+  document.addEventListener('keydown', onDocKey)
 })
 onBeforeUnmount(() => {
   if (pingTimer) window.clearInterval(pingTimer)
+  document.removeEventListener('click', onDocClick)
+  document.removeEventListener('keydown', onDocKey)
 })
 </script>
 
@@ -106,7 +129,7 @@ onBeforeUnmount(() => {
       <nav class="nav">
         <RouterLink
           v-for="it in items" :key="it.to" :to="it.to"
-          :data-tone="it.icon" :class="{ on: isOn(it.to) }"
+          :class="{ on: isOn(it.to) }"
         >
           <NavIcon :name="it.icon" />
           <span class="nav-label">{{ it.label }}</span>
@@ -115,7 +138,6 @@ onBeforeUnmount(() => {
       <div class="hstate">
         <span
           class="svc" :class="{ off: health && !health.ok, wait: !health }"
-          :title="health && !health.ok ? '后端服务已断开，请确认 python -m mingjian serve 仍在运行' : '后端服务正常'"
         ><i></i>{{ health ? (health.ok ? '服务正常' : '服务断开') : '连接中' }}</span>
         <span v-if="badge" class="badge gray" :title="badge">{{ badge }}</span>
         <span v-if="state" class="badge" :title="state">{{ state }}</span>
@@ -131,6 +153,7 @@ onBeforeUnmount(() => {
           </summary>
           <div class="umenu">
             <div class="uid">{{ user.username }}</div>
+            <button type="button" @click.prevent="openAiAvatar">AI 生成头像</button>
             <button type="button" :disabled="avatarBusy" @click.prevent="pickAvatar">
               {{ avatarBusy ? '处理中…' : '更换头像' }}
             </button>
@@ -141,11 +164,10 @@ onBeforeUnmount(() => {
             <button type="button" class="danger" @click.prevent="signOut">退出登录</button>
           </div>
         </details>
-        <button class="help" type="button" title="使用说明" aria-label="使用说明" @click="openHelp">?</button>
       </div>
     </div>
   </header>
-  <HelpDrawer :version="health?.version" />
+  <AvatarDialog v-model:open="avatarOpen" @saved="closeMenu" />
 </template>
 
 <style scoped>
@@ -157,7 +179,7 @@ onBeforeUnmount(() => {
   box-shadow: 0 1px 2px rgba(20, 29, 45, .03);
 }
 .hwrap {
-  width: 100%; min-height: 62px; padding: 8px clamp(18px, 2.2vw, 32px);
+  width: 100%; min-height: 64px; padding: 8px clamp(18px, 2.2vw, 32px);
   display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center; gap: 18px;
 }
@@ -172,12 +194,12 @@ onBeforeUnmount(() => {
   width: 34px; height: 34px; border-radius: 10px;
   background: linear-gradient(145deg, #3A7DE4, var(--accent) 58%, #1655B4);
   color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 16px;
-  box-shadow: 0 4px 10px rgba(31, 102, 208, .28), inset 0 1px 0 rgba(255, 255, 255, .28);
+  box-shadow: 0 3px 8px rgba(31, 102, 208, .24), inset 0 1px 0 rgba(255, 255, 255, .28);
 }
-.brand { font-weight: 650; letter-spacing: .02em; font-size: 15px; white-space: nowrap; }
+.brand { font-weight: 600; letter-spacing: .02em; font-size: 15px; white-space: nowrap; }
 .brand .en {
-  font-weight: 500; color: var(--mute); font-size: 10px; margin-left: 6px;
-  letter-spacing: .10em; text-transform: uppercase;
+  font-weight: 500; color: var(--mute); font-size: 10.5px; margin-left: 6px;
+  letter-spacing: .08em; text-transform: uppercase;
 }
 .badge {
   font-size: 11.5px; font-weight: 500; padding: 4px 10px; border-radius: 999px;
@@ -198,12 +220,6 @@ onBeforeUnmount(() => {
 .svc.off i { background: var(--err); }
 .svc.wait { color: var(--mute); }
 .svc.wait i { background: var(--mute); }
-.help {
-  width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--line-strong);
-  background: #fff; color: var(--sub); cursor: pointer; font-size: 13px; font-weight: 600;
-  display: grid; place-items: center; transition: .14s; flex: 0 0 auto;
-}
-.help:hover { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 .task-id {
   font-family: var(--mono); font-size: 11.5px; color: var(--mute);
   max-width: 260px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -237,79 +253,56 @@ onBeforeUnmount(() => {
 }
 .umenu {
   position: absolute; right: 0; top: calc(100% + 8px); z-index: 40;
-  min-width: 168px; background: #fff; border: 1px solid var(--line);
-  border-radius: 10px; box-shadow: 0 16px 36px -18px rgba(16, 24, 40, .3);
-  padding: 8px; display: flex; flex-direction: column; gap: 4px;
+  min-width: 176px; background: #fff; border: 1px solid var(--line);
+  border-radius: var(--radius); box-shadow: var(--shadow-pop);
+  padding: 6px; display: flex; flex-direction: column; gap: 2px;
+  animation: umenu-in .12s var(--ease-out);
 }
-.uid { font-size: 11px; color: var(--mute); padding: 4px 8px; font-family: var(--mono); }
+@keyframes umenu-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to { opacity: 1; transform: none; }
+}
+.uid {
+  font-size: 11.5px; color: var(--mute); padding: 7px 10px 8px; margin-bottom: 2px;
+  font-family: var(--mono); border-bottom: 1px solid var(--line);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .ufile { display: none; }
 .umenu button {
   border: none; background: transparent; text-align: left; cursor: pointer;
-  padding: 8px; border-radius: 7px; font-size: 12.5px; color: var(--sub);
+  padding: 8px 10px; border-radius: var(--radius-xs); font-size: 13px; color: var(--sub);
 }
 .umenu button:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
 .umenu button.danger:hover:not(:disabled) { background: var(--err-soft); color: var(--err); }
 .umenu button:disabled { color: var(--mute); cursor: default; }
 .nav {
   display: flex; gap: 2px; justify-self: center; max-width: 100%;
-  padding: 4px; border-radius: 14px;
-  background: linear-gradient(180deg, #F8FAFD, #F1F4F9);
-  border: 1px solid rgba(226, 232, 240, .95);
-  box-shadow: inset 0 1px 2px rgba(16, 24, 40, .05);
+  padding: 4px; border-radius: var(--radius);
+  background: #F2F4F7;
+  border: 1px solid var(--line);
+  box-shadow: inset 0 1px 2px rgba(16, 24, 40, .04);
   overflow-x: auto; scrollbar-width: none;
 }
 .nav::-webkit-scrollbar { display: none; }
-/* 七个入口各用一组渐变：文字、图标与选中光晕同色系，互不混淆 */
 .nav a {
-  --c1: #1D4ED8;
-  --c2: #0369A1;
-  --edge: color-mix(in srgb, var(--c1) 20%, #E4EAF2);
   position: relative;
   display: inline-flex; align-items: center; gap: 6px;
-  font-size: 13px; font-weight: 500; color: var(--c1); text-decoration: none;
-  padding: 8px 13px; border: 1px solid transparent; border-radius: 10px;
-  background: transparent;
-  white-space: nowrap; opacity: .82;
-  transition: background .16s, border-color .16s, box-shadow .16s, opacity .16s;
+  font-size: 13px; font-weight: 500; color: var(--sub); text-decoration: none;
+  padding: 7px 12px; border: 1px solid transparent; border-radius: var(--radius-sm);
+  background: transparent; white-space: nowrap;
+  transition: background .16s, border-color .16s, box-shadow .16s, color .16s;
 }
-.nav a[data-tone="company"] { --c1: #1D4ED8; --c2: #0369A1; }
-.nav a[data-tone="policy"] { --c1: #6D28D9; --c2: #7E22CE; }
-.nav a[data-tone="competitor"] { --c1: #C2410C; --c2: #BE123C; }
-.nav a[data-tone="metrics"] { --c1: #047857; --c2: #0F766E; }
-.nav a[data-tone="agent"] { --c1: #BE185D; --c2: #A21CAF; }
-.nav a[data-tone="monitor"] { --c1: #475569; --c2: #1E293B; }
-.nav a[data-tone="settings"] { --c1: #B45309; --c2: #A16207; }
-.nav a .nav-label { color: var(--c1); }
-@supports ((-webkit-background-clip: text) or (background-clip: text)) {
-  .nav a .nav-label {
-    background-image: linear-gradient(100deg, var(--c1), var(--c2));
-    -webkit-background-clip: text;
-    background-clip: text;
-    color: transparent;
-    -webkit-text-fill-color: transparent;
-  }
-}
-.nav a :deep(.nav-icon) { opacity: .8; transition: opacity .16s; }
+.nav a :deep(.nav-icon) { opacity: .7; transition: opacity .16s; }
+.nav a:hover { color: var(--ink); background: rgba(255, 255, 255, .8); border-color: rgba(255, 255, 255, .9); }
 .nav a:hover :deep(.nav-icon), .nav a.on :deep(.nav-icon) { opacity: 1; }
-.nav a:hover, .nav a.on { opacity: 1; }
-.nav a:hover {
-  background: rgba(255, 255, 255, .74);
-  border-color: rgba(226, 232, 240, .95);
-  box-shadow: 0 1px 2px rgba(16, 24, 40, .04);
-}
 .nav a.on {
-  background: #fff;
-  border-color: var(--edge);
-  box-shadow:
-    0 1px 1px rgba(16, 24, 40, .04),
-    0 8px 18px -10px color-mix(in srgb, var(--c1) 70%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, .95);
-  font-weight: 600;
+  color: var(--accent); font-weight: 600; background: #fff; border-color: var(--accent-line);
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .05), 0 6px 14px -10px rgba(31, 102, 208, .45);
 }
-.nav a:focus-visible { outline: 2px solid var(--c1); outline-offset: 2px; }
+.nav a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 1440px) {
   .hwrap { gap: 12px; }
-  .nav a { padding: 7px 10px; }
+  .nav a { padding: 7px 9px; }
   .badge { max-width: 220px; }
 }
 
@@ -319,7 +312,7 @@ onBeforeUnmount(() => {
   .hstate { grid-column: 2; }
   .nav {
     grid-column: 1 / -1; justify-self: stretch; justify-content: flex-start;
-    border-radius: 12px;
+    border-radius: 10px;
   }
   .nav a { padding: 6px 11px; font-size: 12.5px; }
   .task-id { display: none; }
@@ -329,5 +322,7 @@ onBeforeUnmount(() => {
   .brand .en { display: none; }
   .badge { display: none; }
   .urole { display: none; }
+  .nav { padding: 3px; }
+  .nav a { padding: 6px 9px; }
 }
 </style>

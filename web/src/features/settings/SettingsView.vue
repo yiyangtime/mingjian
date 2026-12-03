@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import AppHeader from '../../shared/components/AppHeader.vue'
+import PageHeader from '../../shared/components/PageHeader.vue'
 import AppModal from '../../shared/components/AppModal.vue'
 import { api } from '../../shared/api'
 import { toast } from '../../shared/composables/toast'
@@ -244,6 +245,8 @@ onMounted(() => {
   <AppHeader :badge="badgeText" />
 
   <div class="wrap">
+    <PageHeader title="接入中心" />
+
     <UserCard v-if="session.enabled.value" />
 
     <section v-if="!session.enabled.value" class="card who">
@@ -252,7 +255,7 @@ onMounted(() => {
       </div>
       <input
         v-model="actor" class="who-i" type="text" maxlength="24"
-        placeholder="例如：王研究员 · 战略研究部"
+        placeholder="姓名 / 部门"
         @keydown.enter="saveActor" @blur="saveActor"
       >
       <button class="btn btn-ghost btn-sm" @click="saveActor">保存署名</button>
@@ -272,7 +275,7 @@ onMounted(() => {
       <div class="mform">
         <div class="frow">
           <label>配置名称</label>
-          <input v-model.trim="editName" type="text" maxlength="40" placeholder="例如：生产环境 / 内网网关（留空用模型名）">
+          <input v-model.trim="editName" type="text" maxlength="40">
         </div>
         <div class="frow">
           <label>服务商预设</label>
@@ -335,12 +338,18 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.wrap { width: 100%; margin: 0; padding: 26px clamp(20px, 2.4vw, 40px) 72px; }
+.wrap {
+  width: 100%; max-width: 1180px; margin: 0 auto;
+  padding: 24px clamp(20px, 2.4vw, 40px) 72px;
+  display: flex; flex-direction: column; gap: 16px;
+}
+/* flex 间隙已经接管纵向节奏，页头只留 4px 就构成 20px 的视觉间距 */
+.wrap > :deep(.page-head) { margin-bottom: 4px; }
 
 /* 操作人署名 */
-.who { display: flex; align-items: center; gap: 14px; padding: 16px 20px; margin-bottom: 16px; flex-wrap: wrap; }
+.who { display: flex; align-items: center; gap: 14px; padding: 16px 20px; flex-wrap: wrap; }
 .who-l { flex: 1; min-width: 220px; }
-.who-k { font-size: 14px; font-weight: 650; }
+.who-k { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
 .who-i { width: 280px; }
 
 /* 新增 / 编辑弹窗 */
@@ -355,7 +364,6 @@ onMounted(() => {
 .frow input, .frow select { width: 100%; }
 
 .pnote { margin-top: 12px; font-size: 11.5px; color: var(--warn); background: var(--warn-soft); border-radius: 6px; padding: 7px 10px; }
-.btn .spin { border-color: rgba(26, 109, 213, .25); border-top-color: var(--accent); }
 
 .test { margin-top: 14px; font-size: 12px; border-radius: 8px; padding: 9px 12px; line-height: 1.7; }
 .test.ok { background: var(--ok-soft); color: var(--ok); }

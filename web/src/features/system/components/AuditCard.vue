@@ -81,8 +81,6 @@ function actionLabel(a?: string): string {
 </template>
 
 <style scoped>
-.card-h { padding: 14px 18px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.card-h h3 { margin: 0; font-size: 14.5px; font-weight: 650; }
 .cnt { font-size: 11.5px; color: var(--mute); }
 
 .atools { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
@@ -91,7 +89,7 @@ function actionLabel(a?: string): string {
 .arow { display: flex; gap: 12px; align-items: flex-start; padding: 11px 0; border-bottom: 1px solid #F1F3F6; }
 .arow:last-child { border-bottom: none; }
 .atime {
-  flex: 0 0 138px; font-family: ui-monospace, Consolas, monospace;
+  flex: 0 0 138px; font-family: var(--mono);
   font-size: 11px; color: var(--mute); line-height: 1.9;
 }
 .atag {

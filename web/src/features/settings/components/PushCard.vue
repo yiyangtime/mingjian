@@ -225,10 +225,6 @@ onMounted(load)
     </div>
     <div v-else-if="!channels.length" class="blank">
       <div class="blank-t">还没有推送渠道</div>
-      <div class="blank-m">
-        支持飞书、钉钉、企业微信、Telegram 与通用 Webhook。配置后可选择运行结束自动推送报告摘要，
-        也可以在企业洞察页对任一历史报告手动推送。
-      </div>
       <button class="btn btn-primary btn-sm" @click="openNew">添加第一个渠道</button>
     </div>
     <div v-else class="plist">
@@ -269,7 +265,7 @@ onMounted(load)
         <span>服务地址</span>
         <input
           v-model.trim="baseUrl" type="text" spellcheck="false"
-          placeholder="https://mingjian.example.com（可选，用于生成报告深链接）"
+          placeholder="https://mingjian.example.com"
         >
         <button class="btn btn-ghost btn-sm" @click="saveBase">保存</button>
       </div>
@@ -289,7 +285,7 @@ onMounted(load)
       </div>
       <div class="frow">
         <label>渠道名称</label>
-        <input v-model.trim="form.name" type="text" maxlength="40" placeholder="例如：产业研究群">
+        <input v-model.trim="form.name" type="text" maxlength="40">
       </div>
       <div v-if="hasField('url')" class="frow">
         <label>Webhook 地址</label>
@@ -330,35 +326,33 @@ onMounted(load)
 </template>
 
 <style scoped>
-.card-h { padding: 14px 18px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.card-h h3 { margin: 0; font-size: 14.5px; font-weight: 650; }
 .cnt { font-size: 11.5px; color: var(--mute); }
 .st { margin-left: auto; font-size: 11px; padding: 2px 9px; border-radius: 11px; background: #F1F3F6; color: var(--sub); }
 .st.on { background: var(--ok-soft); color: var(--ok); }
 .htools { display: flex; align-items: center; gap: 8px; }
 
 .plist { padding: 4px 0; }
-.prow { display: flex; align-items: flex-start; gap: 14px; padding: 14px 18px; border-bottom: 1px solid #F1F3F6; }
+.prow { display: flex; align-items: flex-start; gap: 14px; padding: 14px 20px; border-bottom: 1px solid #F1F3F6; }
 .prow:last-child { border-bottom: none; }
 .prow.on { background: #FBFDFF; box-shadow: inset 3px 0 0 var(--accent); }
 .pmain { flex: 1; min-width: 0; }
 .ptop { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.ptop b { font-size: 13.5px; font-weight: 650; }
+.ptop b { font-size: 13.5px; font-weight: 600; }
 .ptag { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #F1F3F6; color: var(--mute); }
 .ptag.on { background: var(--ok-soft); color: var(--ok); }
 .pmeta { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin-top: 3px; }
-.pmodel { font-size: 11.5px; color: var(--sub); font-family: ui-monospace, Consolas, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
+.pmodel { font-size: 11.5px; color: var(--sub); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .pacts { flex: none; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .pacts .danger { color: var(--err); }
-.pfoot { padding: 10px 18px 14px; font-size: 11.5px; color: var(--mute); line-height: 1.8; border-top: 1px dashed var(--line); display: flex; flex-direction: column; gap: 8px; }
+.pfoot { padding: 10px 20px 14px; font-size: 11.5px; color: var(--mute); line-height: 1.8; border-top: 1px dashed var(--line); display: flex; flex-direction: column; gap: 8px; }
 .auto { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .base { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .base input { flex: 1; min-width: 260px; }
 .blank { padding: 32px 20px; text-align: center; }
-.blank-t { font-size: 14px; font-weight: 650; }
+.blank-t { font-size: 15px; font-weight: 600; }
 .blank-t + .btn { margin-top: 16px; }
 .blank-m { font-size: 12px; color: var(--mute); line-height: 1.85; max-width: 560px; margin: 8px auto 16px; }
-.empty { padding: 26px 4px; font-size: 12.5px; color: var(--mute); }
+.empty { padding: 26px 20px; font-size: 12.5px; color: var(--mute); }
 
 .mform { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 18px; }
 .mform .frow { grid-column: span 2; }
@@ -369,5 +363,4 @@ onMounted(load)
 .test { margin-top: 14px; font-size: 12px; border-radius: 8px; padding: 9px 12px; line-height: 1.7; }
 .test.ok { background: var(--ok-soft); color: var(--ok); }
 .test.err { background: var(--err-soft); color: var(--err); word-break: break-all; }
-.btn .spin { border-color: rgba(26, 109, 213, .25); border-top-color: var(--accent); }
 </style>

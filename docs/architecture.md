@@ -64,6 +64,7 @@ mingjian/                    后端包
 │   ├── searchterms.py       检索词版本：生效档案优先、文件覆盖、基线回退
 │   ├── coverage.py          公告覆盖对照：披露事项与资讯的代理匹配
 │   ├── auth.py              用户、口令摘要、会话令牌、角色门槛与用户管理
+│   ├── avatar.py            AI 头像：模型在固定 JSON 契约内选色 / 图案 / 字形，浏览器绘制
 │   └── skills.py            技能注册表
 ├── runtime/
 │   ├── pipeline.py          七步编排 + 事件流 + 检查点
@@ -148,7 +149,7 @@ web/                         前端工程
 
 ```text
 公开接口   /api/auth/login | logout | me、/api/governance/health（探针用）
-本人操作   POST /api/auth/avatar → 已登录（含 viewer）
+本人操作   POST /api/auth/avatar、/api/auth/avatar/generate → 已登录（含 viewer）
 读操作     GET / HEAD / OPTIONS → viewer
 写操作     POST / PUT / DELETE → analyst
 管理接口   /api/users*、/api/access/* → admin

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import AppHeader from '../../shared/components/AppHeader.vue'
+import PageHeader from '../../shared/components/PageHeader.vue'
+import AppModal from '../../shared/components/AppModal.vue'
 import SlideDrawer from '../../shared/components/SlideDrawer.vue'
 import { api } from '../../shared/api'
 import { toast } from '../../shared/composables/toast'
@@ -65,7 +67,6 @@ const bundleMeta = ref<{ dir?: string } | null>(null)
 const scanInfo = ref<{ skipped?: string[] } | null>(null)
 const curTab = ref<'ok' | 'issue'>('ok')
 const running = ref(false)
-const runSub = ref('')
 const runLogs = ref<{ t: string; text: string; cls: string }[]>([])
 const runErr = ref('')
 const runLogsEl = ref<HTMLElement | null>(null)
@@ -119,7 +120,7 @@ function confOf(d: PolicyDoc): number {
 }
 
 function confColor(c: number): string {
-  return c >= 0.9 ? '#22A06B' : c >= 0.75 ? '#E0A030' : '#DC2626'
+  return c >= 0.9 ? 'var(--ok)' : c >= 0.75 ? 'var(--warn)' : 'var(--err)'
 }
 
 function addRunLog(text: string, cls = ''): void {
@@ -166,7 +167,6 @@ async function startRun(): Promise<void> {
   running.value = true
   runErr.value = ''
   setStage(2)
-  runSub.value = `政策与补贴公告批量解析 · ${docs.value.length} 份材料`
   // 看门狗：超过 15 秒说明卡住，必须给一条出路，否则按钮永远不可用
   runTimer = window.setTimeout(() => {
     if (!running.value) return
@@ -331,19 +331,13 @@ const basisHtml = computed(() => {
   if (!d) return ''
   if (drawerMode.value === 'raw') {
     return `<b>异常说明</b><br>${esc(d.issue)}`
-      + '<br><b>处理策略</b>：单份材料解析失败不阻断批次，其余材料正常输出；'
-      + '该文件已归入异常清单并给出补充材料建议，可重新上传后单文件重跑。'
   }
   const v = curValue.value
   let basis = ''
   if (v) {
-    const loc = d.real ? `${d.pageLabel || '第 1 页'}，句式匹配命中原文片段` : '第 1 页第 2—4 段'
-    basis = `<b>抽取依据</b><br>「${esc(fieldLabel.value)}」抽取器从${loc}识别，取值「${esc(v)}」，`
-      + `格式校验通过，置信度 <b>${confOf(d).toFixed(2)}</b>。`
-      + `<br><b>可追溯性</b>：字段值绑定来源记录 ${d.id}，可回链原文复核。`
+    basis = `<b>置信度</b> ${confOf(d).toFixed(2)}　<b>记录</b> ${esc(d.id)}`
   } else {
-    basis = `<b>未提取到取值</b><br>${esc(d.issue || '全文中未找到与该字段匹配的表述')}。`
-      + '<br>该字段已标记为缺失，不以推测值填充，需人工补录后留痕。'
+    basis = `<b>未提取到取值</b><br>${esc(d.issue || '全文中未找到与该字段匹配的表述')}`
   }
   if (curState.value) {
     const rec = [...audit.value].reverse().find((a) => a.doc === d.id && a.field === curField.value)
@@ -747,6 +741,8 @@ onBeforeUnmount(() => {
   </div>
 
   <main class="wrap">
+    <PageHeader title="政策雷达" />
+
     <!-- 1 配置 -->
     <div v-show="stage === 1">
       <section class="card">
@@ -783,9 +779,9 @@ onBeforeUnmount(() => {
       <section class="card">
         <div class="card-h"><h3>按产业自动获取</h3></div>
         <div class="govform">
-          <input v-model="gov.company" class="inp" placeholder="输入公司名称" @keydown.enter="fetchGov">
-          <input v-model="gov.province" class="inp inp-sm" placeholder="省份（留空按注册地）">
-          <button class="btn btn-primary" :disabled="gov.busy" @click="fetchGov">
+          <input v-model="gov.company" class="inp" placeholder="公司名称" @keydown.enter="fetchGov">
+          <input v-model="gov.province" class="inp inp-sm" placeholder="省份">
+          <button class="btn btn-primary" :disabled="gov.busy || !gov.company.trim()" @click="fetchGov">
             {{ gov.busy ? '正在取数…' : '获取政策与补贴公告' }}
           </button>
           <span class="note">{{ gov.note }}</span>
@@ -803,9 +799,13 @@ onBeforeUnmount(() => {
           <span v-if="scanInfo?.skipped?.length" class="srcpill demo">未解析 <b>{{ scanInfo.skipped.length }}</b> 份</span>
           <button v-if="docs.some((d) => d.real)" class="btn btn-ghost btn-sm" @click="clearReal">移除真实材料</button>
         </div>
-        <div class="dropzone" :class="{ over: dragOver }" @click="fileInput?.click()">
+        <div
+          class="dropzone" :class="{ over: dragOver }" role="button" tabindex="0"
+          @click="fileInput?.click()"
+          @keydown.enter.prevent="fileInput?.click()" @keydown.space.prevent="fileInput?.click()"
+        >
           <div class="dz-ico">＋</div>
-          <div class="dz-t">拖入文件或点击选择（PDF / Word / Excel / 文本）</div>
+          <div class="dz-t">拖入文件或点击选择</div>
           <input
             ref="fileInput" type="file" multiple hidden
             accept=".pdf,.docx,.xlsx,.txt,.md,.markdown,.html,.htm" @change="onPick"
@@ -818,13 +818,12 @@ onBeforeUnmount(() => {
       </section>
 
       <div class="actions">
-        <button class="btn btn-primary" :disabled="running" @click="startRun">汇总解析结果</button>
+        <button class="btn btn-primary" :disabled="running || !docs.length" @click="startRun">汇总解析结果</button>
       </div>
     </div>
 
     <!-- 2 执行 -->
     <div v-show="stage === 2" class="runbox">
-      <div class="run-sub">{{ runSub }}</div>
       <div class="step" v-for="(s, i) in stepSummary" :key="i">
         <div class="step-ico">✓</div>
         <div class="step-body">
@@ -855,9 +854,15 @@ onBeforeUnmount(() => {
 
       <div class="card table-card">
         <div class="tabs">
-          <div class="seg">
-            <div class="seg-i" :class="{ on: curTab === 'ok' }" @click="curTab = 'ok'">抽取结果<span class="seg-n">{{ docs.length }}</span></div>
-            <div class="seg-i" :class="{ on: curTab === 'issue' }" @click="curTab = 'issue'">异常与复核<span class="seg-n">{{ issues.length }}</span></div>
+          <div class="seg" role="tablist">
+            <div
+              class="seg-i" :class="{ on: curTab === 'ok' }" role="tab" :aria-selected="curTab === 'ok'" tabindex="0"
+              @click="curTab = 'ok'" @keydown.enter.prevent="curTab = 'ok'" @keydown.space.prevent="curTab = 'ok'"
+            >抽取结果<span class="seg-n">{{ docs.length }}</span></div>
+            <div
+              class="seg-i" :class="{ on: curTab === 'issue' }" role="tab" :aria-selected="curTab === 'issue'" tabindex="0"
+              @click="curTab = 'issue'" @keydown.enter.prevent="curTab = 'issue'" @keydown.space.prevent="curTab = 'issue'"
+            >异常与复核<span class="seg-n">{{ issues.length }}</span></div>
           </div>
         </div>
         <div class="tblwrap">
@@ -887,8 +892,9 @@ onBeforeUnmount(() => {
                   <td v-for="k in TABLE_FIELDS" :key="k">
                     <span v-if="!aval(d, k)" class="muted">—</span>
                     <span
-                      v-else class="cellv" :class="{ low: d.lowFields?.includes(k) }"
+                      v-else class="cellv" :class="{ low: d.lowFields?.includes(k) }" role="button" tabindex="0"
                       @click="openDrawer(d.id, k)"
+                      @keydown.enter.prevent="openDrawer(d.id, k)" @keydown.space.prevent="openDrawer(d.id, k)"
                     >{{ aval(d, k) }}</span>
                     <span v-if="stateOf(d.id, k) === '确认'" class="cf">✓</span>
                     <span v-else-if="stateOf(d.id, k) === '修正'" class="cf rev">✎</span>
@@ -926,8 +932,13 @@ onBeforeUnmount(() => {
                     class="pill" :class="issueResolved(d) ? 'ok' : d.status === 'failed' ? 'failed' : 'partial'"
                   >{{ issueResolved(d) ? '已复核' : issueType(d) }}</span>
                 </td>
-                <td style="color:#5F6672;line-height:1.6">{{ d.issue || '' }}</td>
-                <td><span class="cellv" @click="openIssue(d)">查看</span></td>
+                <td style="color:var(--sub);line-height:1.6">{{ d.issue || '' }}</td>
+                <td>
+                  <span class="cellv" role="button" tabindex="0"
+                    @click="openIssue(d)"
+                    @keydown.enter.prevent="openIssue(d)" @keydown.space.prevent="openIssue(d)"
+                  >查看</span>
+                </td>
               </tr>
               <tr v-if="!issues.length"><td colspan="5" class="empty">本批次没有异常材料</td></tr>
             </tbody>
@@ -948,7 +959,7 @@ onBeforeUnmount(() => {
   <SlideDrawer :open="drawerOpen" :title="drawerTitle" :subtitle="drawerSub" @close="drawerOpen = false">
     <template v-if="drawerMode === 'audit'">
       <div class="auditlist">
-        <div v-if="!audit.length" class="empty-a">暂无操作记录。</div>
+        <div v-if="!audit.length" class="empty-a">暂无操作记录</div>
         <div v-for="(a, i) in [...audit].reverse()" :key="i" class="aud">
           <div class="tm">{{ a.time }}</div>
           <div class="bd">
@@ -982,12 +993,12 @@ onBeforeUnmount(() => {
       <div v-if="editing" class="editform">
         <div>
           <label>修正为</label>
-          <input ref="edInput" v-model="edVal" type="text" placeholder="填写正确的字段值">
+          <input ref="edInput" v-model="edVal" type="text" placeholder="字段值">
           <div class="oldv">原值：<b>{{ curValue || '（空）' }}</b></div>
         </div>
         <div>
           <label>修正原因</label>
-          <textarea v-model="edReason" rows="2" placeholder="如：原文表述为区间值，按主条款取上限"></textarea>
+          <textarea v-model="edReason" rows="2" placeholder="修正原因"></textarea>
         </div>
         <div style="display:flex;gap:8px">
           <button class="btn btn-primary btn-sm" @click="saveEdit">保存并留痕</button>
@@ -1012,45 +1023,42 @@ onBeforeUnmount(() => {
   </SlideDrawer>
 
   <!-- 粘贴全文 -->
-  <div v-if="pasteOpen" class="modal on" @click.self="pasteOpen = false">
-    <div class="modal-box">
-      <div class="mb-h">粘贴原文解析</div>
-      <div class="mb-b">
-        <input id="pasteName" v-model="pasteName" type="text" placeholder="文件名称，例如：2026年广东省智能制造试点示范项目申报通知">
-        <textarea v-model="pasteText" placeholder="在此粘贴公告全文"></textarea>
-      </div>
-      <div class="mb-f">
-        <button class="btn btn-primary btn-sm" @click="doPaste">解析并加入</button>
-        <button class="btn btn-ghost btn-sm" @click="pasteOpen = false">取消</button>
-      </div>
+  <AppModal :open="pasteOpen" title="粘贴原文解析" width="620px" @close="pasteOpen = false">
+    <div class="paste-form">
+      <input v-model="pasteName" type="text" placeholder="文件名称" aria-label="文件名称">
+      <textarea v-model="pasteText" placeholder="公告全文" aria-label="公告全文"></textarea>
     </div>
-  </div>
+    <template #footer>
+      <button class="btn btn-primary btn-sm" :disabled="!pasteText.trim()" @click="doPaste">解析并加入</button>
+      <button class="btn btn-ghost btn-sm" @click="pasteOpen = false">取消</button>
+    </template>
+  </AppModal>
 </template>
 
 <style scoped>
 .stagebar {
-  height: 46px; background: rgba(255, 255, 255, .9);
+  height: 48px; background: rgba(255, 255, 255, .9);
   backdrop-filter: saturate(180%) blur(12px);
-  border-bottom: 1px solid var(--line); box-shadow: 0 1px 2px rgba(20, 29, 45, .03);
+  border-bottom: 1px solid var(--line); box-shadow: 0 1px 2px rgba(16, 24, 40, .03);
   display: flex; align-items: center; padding: 0 clamp(20px, 2.4vw, 40px);
-  position: sticky; top: 62px; z-index: 9;
+  position: sticky; top: 64px; z-index: 9;
 }
 .sb-item { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--mute); }
 .sb-item .dot {
-  width: 20px; height: 20px; border-radius: 50%; border: 1px solid var(--line-strong);
-  display: flex; align-items: center; justify-content: center; font-size: 10.5px; background: #fff; color: var(--mute);
+  width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line-strong);
+  display: flex; align-items: center; justify-content: center; font-size: 11px; background: #fff; color: var(--mute);
 }
-.sb-item.on { color: var(--ink); }
+.sb-item.on { color: var(--ink); font-weight: 500; }
 .sb-item.on .dot { background: var(--accent); border-color: var(--accent); color: #fff; }
-.sb-item.done { color: #4B5563; }
-.sb-item.done .dot { background: #E8F0FB; border-color: #BBD3F3; color: var(--accent); }
-.sb-sep { width: 44px; height: 1px; background: var(--line); margin: 0 14px; }
+.sb-item.done { color: var(--sub); }
+.sb-item.done .dot { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); }
+.sb-sep { width: 34px; height: 1px; background: var(--line-strong); margin: 0 12px; }
 
-.wrap { width: 100%; margin: 0; padding: 26px clamp(20px, 2.4vw, 40px) 64px; }
-.card { padding: 20px 22px; margin-bottom: 16px; }
-.card-h { margin-bottom: 18px; padding: 0; border: none; }
-.tpl-name { font-size: 17px; font-weight: 650; letter-spacing: -.1px; }
-.meta-row { display: flex; gap: 32px; margin-top: 16px; padding-top: 16px; border-top: 1px dashed var(--line); flex-wrap: wrap; }
+.wrap { width: 100%; max-width: 1560px; margin: 0 auto; padding: 24px clamp(20px, 2.4vw, 40px) 72px; }
+.card { padding: 20px; margin-bottom: 16px; }
+.card-h { margin-bottom: 16px; padding: 0 0 12px; border: none; border-bottom: 1px solid var(--line); }
+.tpl-name { font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
+.meta-row { display: flex; gap: 32px; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); flex-wrap: wrap; }
 .meta-item .k { font-size: 11.5px; color: var(--mute); margin-bottom: 4px; }
 .meta-item .v { font-size: 13.5px; font-weight: 500; }
 
@@ -1072,69 +1080,72 @@ onBeforeUnmount(() => {
   background: #F7F9FC; border: 1px solid var(--line); color: #4B5563;
   display: flex; align-items: center; gap: 6px;
 }
-.fchip i { width: 5px; height: 5px; border-radius: 50%; background: #22A06B; display: block; }
+.fchip i { width: 5px; height: 5px; border-radius: 50%; background: var(--ok); display: block; }
 .files-empty { font-size: 12.5px; color: var(--mute); line-height: 1.9; padding: 6px 0; }
 
 .govform { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .govform .inp { min-width: 230px; height: 38px; padding: 0 12px; font-size: 13.5px; }
 .inp-sm { min-width: 150px; }
-.govform .note { font-size: 11.5px; color: #8A9099; }
+.govform .note { font-size: 12px; color: var(--mute); }
 .govlog { margin-top: 10px; max-height: 180px; overflow: auto; }
-.govlog .ln { font-size: 12px; color: #5F6672; line-height: 1.85; font-family: ui-monospace, Consolas, monospace; }
-.govlog .ln.ok { color: #12805C; }
+.govlog .ln { font-size: 12px; color: var(--sub); line-height: 1.85; font-family: var(--mono); }
+.govlog .ln.ok { color: var(--ok); }
 .govlog .ln.warn { color: var(--warn); }
 
 .srcbar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; align-items: center; }
 .srcpill {
   display: inline-flex; align-items: center; gap: 6px; font-size: 12px; padding: 5px 12px;
-  border-radius: 999px; background: #F7F9FC; color: #5F6672; border: 1px solid var(--line);
+  border-radius: 999px; background: #F9FAFB; color: var(--sub); border: 1px solid var(--line);
 }
 .srcpill b { color: var(--ink); font-weight: 600; }
-.srcpill.real { background: #EAF3FE; border-color: #CFE2FB; color: #17518F; }
-.srcpill.demo { background: #FFF8E8; border-color: #F3E3BC; color: #8A6A16; }
+.srcpill.real { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); }
+.srcpill.demo { background: var(--warn-soft); border-color: #F0DFC0; color: var(--warn); }
 .dropzone {
-  border: 1.5px dashed var(--line-strong); border-radius: 12px; padding: 28px 20px;
-  text-align: center; cursor: pointer; background: #FCFDFE; transition: .16s;
+  border: 1.5px dashed var(--line-strong); border-radius: var(--radius); padding: 26px 20px;
+  text-align: center; cursor: pointer; background: #F9FAFB; transition: border-color .16s, background .16s;
 }
 .dropzone:hover, .dropzone.over { border-color: var(--accent); background: var(--accent-soft); }
-.dz-ico { font-size: 24px; color: #9AA1AA; line-height: 1; margin-bottom: 10px; }
+.dz-ico {
+  width: 38px; height: 38px; margin: 0 auto 10px; border-radius: 50%;
+  display: grid; place-items: center; border: 1px solid var(--line-strong);
+  background: #fff; color: var(--mute); font-size: 20px; line-height: 1;
+}
 .dz-t { font-size: 13.5px; font-weight: 500; color: var(--ink); }
 .dz-alt { display: flex; align-items: center; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
 
 .actions { display: flex; gap: 10px; align-items: center; margin-top: 20px; flex-wrap: wrap; }
 
 .runbox { margin: 32px 0 0; }
-.run-sub { text-align: center; font-size: 13px; color: var(--mute); margin-bottom: 22px; }
 .step { display: flex; gap: 14px; padding: 14px 0; align-items: flex-start; }
 .step-ico {
   width: 28px; height: 28px; border-radius: 50%; flex: 0 0 auto;
-  border: 1px solid #22A06B; background: var(--ok-soft); color: #22A06B;
+  border: 1px solid var(--ok); background: var(--ok-soft); color: var(--ok);
   display: flex; align-items: center; justify-content: center; font-size: 12.5px;
 }
 .step-body { flex: 1; }
 .step-name { font-size: 13px; font-weight: 500; }
 .step-bar { height: 3px; background: #EDEFF2; border-radius: 2px; margin-top: 8px; overflow: hidden; }
-.step-bar div { height: 100%; background: #22A06B; border-radius: 2px; transition: width .1s linear; }
-.step-count { font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; color: var(--mute); flex: 0 0 auto; padding-top: 3px; }
+.step-bar div { height: 100%; background: var(--ok); border-radius: 2px; transition: width .1s linear; }
+.step-count { font-family: var(--mono); font-size: 11.5px; color: var(--mute); flex: 0 0 auto; padding-top: 3px; }
 .runlogs { margin-top: 22px; height: 150px; font-size: 11.5px; }
-.runlogs .ok { color: #6FD08C; }
-.runlogs .warn { color: #E8B34B; }
-.runlogs .err { color: #E97676; }
+.runlogs .ok { color: #6EE7B7; }
+.runlogs .warn { color: #F3C969; }
+.runlogs .err { color: #FF9B91; }
 .runerr {
-  margin-top: 12px; padding: 10px 12px; border-radius: 8px; background: #FEF2F2;
+  margin-top: 12px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--err-soft);
   border: 1px solid #FBD5D5; display: flex; align-items: center; gap: 10px;
-  font-size: 12.5px; color: #B91C1C; flex-wrap: wrap;
+  font-size: 12.5px; color: var(--err); flex-wrap: wrap;
 }
 .runerr span { flex: 1; line-height: 1.6; min-width: 200px; }
 
 .stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; margin-bottom: 18px; }
 @media (max-width: 860px) { .stats { grid-template-columns: repeat(2, 1fr); } }
-.stat { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; box-shadow: var(--shadow-card); }
+.stat { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; box-shadow: var(--shadow-card); }
 .stat .k { font-size: 12px; color: var(--mute); margin-bottom: 6px; }
-.stat .v { font-size: 26px; font-weight: 680; letter-spacing: -.5px; }
+.stat .v { font-size: 26px; font-weight: 600; letter-spacing: -.02em; }
 .stat .v small { font-size: 12px; font-weight: 400; color: var(--mute); margin-left: 3px; }
-.stat .v.g { color: #22A06B; }
-.stat .v.a { color: #D97706; }
+.stat .v.g { color: var(--ok); }
+.stat .v.a { color: var(--warn); }
 
 .table-card { padding: 0; border: none; background: transparent; box-shadow: none; }
 .tabs { display: flex; padding: 0 0 10px; }
@@ -1144,42 +1155,42 @@ onBeforeUnmount(() => {
 }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 thead th {
-  position: sticky; top: 0; background: #F8FAFC; text-align: left;
-  font-weight: 600; color: var(--mute); font-size: 12px; padding: 10px 12px;
+  position: sticky; top: 0; background: #F9FAFB; text-align: left;
+  font-weight: 600; color: var(--mute); font-size: 12px; padding: 11px 12px;
   border-bottom: 1px solid var(--line); white-space: nowrap; z-index: 2;
 }
-tbody td { padding: 10px 12px; border-bottom: 1px solid #F1F3F6; vertical-align: middle; }
+tbody td { padding: 11px 12px; border-bottom: 1px solid #F2F4F7; vertical-align: middle; }
 tbody tr:last-child td { border-bottom: none; }
-tbody tr:hover td { background: #FAFBFD; }
-tbody tr.failed td { background: #FEF7F7; }
+tbody tr:hover td { background: #F9FAFB; }
+tbody tr.failed td { background: var(--err-soft); }
 .fname { color: var(--ink); max-width: 230px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; text-decoration: none; }
 a.fname:hover { color: var(--accent); }
 .cellv { cursor: pointer; border-bottom: 1px dashed #D5DAE1; padding-bottom: 1px; }
 .cellv:hover { color: var(--accent); border-bottom-color: var(--accent); }
-.cellv.low { color: #D97706; border-bottom-color: #F0C27B; }
-.muted { color: #C4C9D0; }
+.cellv.low { color: var(--warn); border-bottom-color: #F0DFC0; }
+.muted { color: var(--mute); }
 .confbar { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
 .conf-track { width: 34px; height: 3px; background: #EDEFF2; border-radius: 2px; overflow: hidden; }
 .conf-track div { height: 100%; border-radius: 2px; }
-.pill { font-size: 10.5px; padding: 2px 7px; border-radius: 10px; white-space: nowrap; }
-.pill.ok { background: #E9F7F0; color: #17805A; }
-.pill.partial { background: #FEF5E7; color: #B45309; }
-.pill.failed { background: #FDEDED; color: #C0392B; }
+.pill { font-size: 11px; padding: 2px 7px; border-radius: 999px; white-space: nowrap; }
+.pill.ok { background: var(--ok-soft); color: var(--ok); }
+.pill.partial { background: var(--warn-soft); color: var(--warn); }
+.pill.failed { background: var(--err-soft); color: var(--err); }
 .srctag {
-  display: inline-block; font-size: 10.5px; padding: 0 5px; border-radius: 3px;
-  margin-right: 5px; background: #EEF2FF; color: #3B5BDB; vertical-align: 1px;
+  display: inline-block; font-size: 11px; padding: 0 5px; border-radius: var(--radius-xs);
+  margin-right: 5px; background: var(--accent-soft); color: var(--accent); vertical-align: 1px;
 }
-.srctag.loc { background: #ECFDF3; color: #12805C; }
+.srctag.loc { background: #ECFDF3; color: var(--ok); }
 .real-tag {
-  display: inline-block; font-size: 9.5px; padding: 0 4px; border-radius: 3px;
-  background: #EAF3FE; color: var(--accent); border: 1px solid #CFE2FB;
-  line-height: 14px; margin-left: 5px; vertical-align: 1px;
+  display: inline-block; font-size: 10.5px; padding: 0 5px; border-radius: var(--radius-xs);
+  background: var(--accent-soft); color: var(--accent); border: 1px solid var(--accent-line);
+  line-height: 15px; margin-left: 5px; vertical-align: 1px;
 }
 .cf {
-  display: inline-block; margin-left: 5px; font-size: 10px; color: #17805A;
-  background: #E9F7F0; border-radius: 3px; padding: 0 4px; vertical-align: 1px;
+  display: inline-block; margin-left: 5px; font-size: 11px; color: var(--ok);
+  background: var(--ok-soft); border-radius: var(--radius-xs); padding: 0 5px; vertical-align: 1px;
 }
-.cf.rev { color: #B45309; background: #FEF5E7; }
+.cf.rev { color: var(--warn); background: var(--warn-soft); }
 
 /* 抽屉内容 */
 .fieldlist { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 18px; }
@@ -1187,17 +1198,17 @@ a.fname:hover { color: var(--accent); }
   font-size: 12px; padding: 5px 10px; border-radius: 6px; cursor: pointer;
   border: 1px solid var(--line); background: #fff; color: #4B5563;
 }
-.fbtn.on { border-color: var(--accent); background: #EAF2FC; color: var(--accent); font-weight: 500; }
-.fieldval { background: #F8FAFC; border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; position: relative; }
+.fbtn.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 500; }
+.fieldval { background: #F9FAFB; border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; position: relative; }
 .fieldval .k { font-size: 11.5px; color: var(--mute); margin-bottom: 6px; }
 .fieldval .v { font-size: 15px; font-weight: 500; line-height: 1.5; }
-.fieldval .v.none { color: #C4C9D0; font-weight: 400; font-size: 13px; }
-.fieldval .v.err { color: #C0392B; }
+.fieldval .v.none { color: var(--mute); font-weight: 400; font-size: 13px; }
+.fieldval .v.err { color: var(--err); }
 .state-tag {
-  position: absolute; right: 12px; top: 12px; font-size: 10px; padding: 1px 6px;
-  border-radius: 3px; background: #E9F7F0; color: #17805A;
+  position: absolute; right: 12px; top: 12px; font-size: 11px; padding: 1px 7px;
+  border-radius: var(--radius-xs); background: var(--ok-soft); color: var(--ok);
 }
-.state-tag.rev { background: #FEF5E7; color: #B45309; }
+.state-tag.rev { background: var(--warn-soft); color: var(--warn); }
 .paperlabel { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--mute); margin-bottom: 8px; }
 .paperlabel::after { content: ''; flex: 1; height: 1px; background: #EDEFF2; }
 .paper {
@@ -1221,33 +1232,26 @@ a.fname:hover { color: var(--accent); }
 .auditlist { display: flex; flex-direction: column; }
 .aud { display: flex; gap: 12px; padding: 13px 0; border-bottom: 1px solid #F1F3F6; }
 .aud:last-child { border-bottom: none; }
-.aud .tm { font-family: ui-monospace, Consolas, monospace; font-size: 10.5px; color: var(--mute); flex: 0 0 88px; line-height: 1.8; padding-top: 1px; }
+.aud .tm { font-family: var(--mono); font-size: 11px; color: var(--mute); flex: 0 0 88px; line-height: 1.8; padding-top: 1px; }
 .aud .bd { flex: 1; font-size: 12.5px; line-height: 1.75; min-width: 0; }
 .aud .hd { color: var(--ink); word-break: break-all; }
 .aud .mt { color: var(--mute); font-size: 11.5px; margin-top: 2px; }
 .aud .delta { color: #B45309; font-size: 12px; margin-top: 3px; word-break: break-all; }
 .aud .delta s { color: var(--mute); }
-.empty-a { padding: 44px 10px; text-align: center; color: var(--mute); font-size: 12.5px; line-height: 1.9; }
+.empty-a { padding: 44px 10px; text-align: center; color: var(--mute); font-size: 13px; line-height: 1.9; }
 
-.modal {
-  position: fixed; inset: 0; background: rgba(16, 24, 40, .42);
-  display: flex; align-items: center; justify-content: center; z-index: 60;
-}
-.modal-box { width: 620px; max-width: 92vw; background: #fff; border-radius: var(--radius); box-shadow: var(--shadow-pop); overflow: hidden; }
-.mb-h { padding: 16px 20px; border-bottom: 1px solid var(--line); font-size: 14.5px; font-weight: 650; display: flex; align-items: center; }
-.mb-b { padding: 18px 20px; }
-.mb-b input[type=text], .mb-b textarea {
-  width: 100%; border: 1px solid #DEE2E7; border-radius: 8px; padding: 9px 11px;
-  font-size: 12.5px; color: var(--ink); outline: none; background: #fff;
-}
-.mb-b input[type=text]:focus, .mb-b textarea:focus { border-color: var(--accent); }
-.mb-b textarea { height: 220px; resize: vertical; line-height: 1.7; margin-top: 10px; }
-.mb-f { padding: 12px 20px; border-top: 1px solid var(--line); display: flex; gap: 10px; align-items: center; }
+.paste-form { display: flex; flex-direction: column; gap: 12px; }
+.paste-form input, .paste-form textarea { width: 100%; }
+.paste-form textarea { height: 240px; resize: vertical; }
 
 @media (max-width: 1180px) {
   .stagebar { position: static; }
 }
 @media (max-width: 640px) {
+  .stagebar { padding: 0 12px; }
+  .sb-item { gap: 5px; font-size: 11.5px; }
+  .sb-item .dot { width: 20px; height: 20px; font-size: 10.5px; }
+  .sb-sep { width: 14px; margin: 0 7px; }
   .wrap { padding: 20px 16px 48px; }
   .card { padding: 16px 18px; }
   .meta-row { gap: 18px 24px; }

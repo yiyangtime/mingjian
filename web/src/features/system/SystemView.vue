@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import AppHeader from '../../shared/components/AppHeader.vue'
+import PageHeader from '../../shared/components/PageHeader.vue'
 import { api } from '../../shared/api'
 import { toast } from '../../shared/composables/toast'
 import SystemStatusCard from './components/SystemStatusCard.vue'
@@ -65,6 +66,8 @@ function reloadCards(): void {
   <AppHeader />
 
   <div class="wrap">
+    <PageHeader title="运行治理" />
+
     <SystemStatusCard :sys="sys" :error="sysErr" @refresh="loadSystem" />
 
     <ScheduleCard @changed="reloadCards" />
@@ -81,9 +84,12 @@ function reloadCards(): void {
 
 <style scoped>
 .wrap {
-  width: 100%; margin: 0; padding: 26px clamp(20px, 2.4vw, 40px) 72px;
-  display: flex; flex-direction: column; gap: 18px;
+  width: 100%; max-width: 1560px; margin: 0 auto;
+  padding: 24px clamp(20px, 2.4vw, 40px) 72px;
+  display: flex; flex-direction: column; gap: 16px;
 }
+/* flex 间隙已经接管纵向节奏，页头只留 4px 就构成 20px 的视觉间距 */
+.wrap > :deep(.page-head) { margin-bottom: 4px; }
 @media (max-width: 640px) {
   .wrap { padding: 20px 16px 48px; }
 }

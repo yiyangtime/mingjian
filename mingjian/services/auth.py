@@ -37,7 +37,8 @@ _ITER = 120_000
 MAX_FAILS = 5
 FAIL_WINDOW = 300          # 秒；窗口内连续失败达到上限就暂时拒绝
 MAX_AVATAR_BYTES = 300_000
-_AVATAR_RE = re.compile(r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})")
+_AVATAR_RE = re.compile(
+    r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})")
 _fails: dict[str, list[float]] = {}
 
 # 无需登录即可访问的接口：登录页要读会话状态，健康检查给探针用
@@ -116,7 +117,8 @@ def required_role(method: str, path: str) -> str | None:
     """按方法与路径给出最低角色；None 表示公开接口。"""
     if path in _PUBLIC_PATHS:
         return None
-    if path == "/api/auth/avatar":        # 本人换头像：只读也能改自己的
+    if path in ("/api/auth/avatar", "/api/auth/avatar/generate"):
+        # 本人换头像 / 生成方案：只读也能操作自己的
         return "viewer"
     if path == "/api/users" or path.startswith("/api/users/") or path.startswith("/api/access/"):
         return "admin"
@@ -131,7 +133,8 @@ def bootstrap() -> dict | None:
     """没有用户时建管理员；返回初始口令信息供启动日志提示，已有用户则返回 None。"""
     if store.count_users():
         return None
-    password = os.environ.get("MINGJIAN_ADMIN_PASSWORD") or DEFAULT_ADMIN_PASSWORD
+    password = os.environ.get(
+        "MINGJIAN_ADMIN_PASSWORD") or DEFAULT_ADMIN_PASSWORD
     create_user({"username": DEFAULT_ADMIN, "name": "系统管理员",
                  "role": "admin", "password": password})
     return {"username": DEFAULT_ADMIN, "password": password,
@@ -275,7 +278,8 @@ def save_user(data: dict, by_id: str = "") -> dict:
     if row.get("role") == "admin" and int(row.get("enabled") or 0):
         if (role != "admin" or not enabled) and store.count_admins() <= 1:
             raise ValueError("至少保留一个启用的管理员")
-    name = str(data.get("name") or row.get("name") or row.get("username") or "").strip()
+    name = str(data.get("name") or row.get("name")
+               or row.get("username") or "").strip()
     fields: dict = {"name": name or row["username"], "role": role,
                     "enabled": 1 if enabled else 0}
     password = str(data.get("password") or "")

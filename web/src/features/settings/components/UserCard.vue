@@ -132,15 +132,12 @@ onMounted(load)
 <template>
   <section class="card users">
     <header class="uhead">
-      <div>
-        <div class="utitle">用户与权限</div>
-        <div class="usub">只读可查看全部工作台；分析师可发起任务与写入；管理员额外管理配置与账号。头像由本人在页头用户菜单更换。</div>
-      </div>
+      <div class="utitle">用户与权限</div>
       <button class="btn btn-primary btn-sm" @click="addUser">新增用户</button>
     </header>
 
     <div v-if="loading" class="uempty">读取用户…</div>
-    <div v-else-if="!users.length" class="uempty">还没有用户；请新增或重启服务自动创建管理员。</div>
+    <div v-else-if="!users.length" class="uempty">暂无用户</div>
     <div v-else class="utable">
       <div class="urow urow-head">
         <span>用户名</span><span>姓名</span><span>角色</span><span>状态</span>
@@ -216,9 +213,8 @@ onMounted(load)
 
 <style scoped>
 .users { padding: 18px 20px; }
-.uhead { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.utitle { font-size: 14px; font-weight: 650; }
-.usub { margin-top: 5px; font-size: 11.5px; line-height: 1.7; color: var(--mute); }
+.uhead { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.utitle { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
 .uempty { padding: 26px 4px 12px; font-size: 12.5px; color: var(--mute); }
 .utable { margin-top: 14px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .urow {
@@ -229,7 +225,7 @@ onMounted(load)
   border-top: 1px solid var(--line);
 }
 .urow:first-child { border-top: none; }
-.urow-head { background: #F8FAFD; color: var(--mute); font-size: 11.5px; font-weight: 500; }
+.urow-head { background: #F9FAFB; color: var(--mute); font-size: 12px; font-weight: 600; }
 .urow.off { opacity: .62; }
 .uname { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
 .unick { display: flex; align-items: center; gap: 7px; min-width: 0; }
@@ -244,7 +240,7 @@ onMounted(load)
 .ulast { color: var(--mute); font-size: 11.5px; }
 .role {
   display: inline-block; font-style: normal; font-size: 11px; padding: 2px 8px;
-  border-radius: 999px; background: #F1F4F9; color: var(--sub); border: 1px solid var(--line);
+  border-radius: 999px; background: #F1F3F6; color: var(--sub); border: 1px solid var(--line);
 }
 .role[data-role="admin"] { background: var(--accent-soft); color: var(--accent); border-color: var(--accent-line); }
 .role[data-role="viewer"] { background: #F7F8FA; color: var(--mute); }
@@ -270,12 +266,6 @@ onMounted(load)
   grid-column: span 2; font-size: 11.5px; line-height: 1.7; color: var(--warn);
   background: var(--warn-soft); border-radius: 6px; padding: 7px 10px;
 }
-.spin {
-  width: 13px; height: 13px; border-radius: 50%;
-  border: 2px solid rgba(26, 109, 213, .25); border-top-color: var(--accent);
-  animation: spin .8s linear infinite;
-}
-@keyframes spin { to { transform: rotate(360deg); } }
 @media (max-width: 900px) {
   .urow { grid-template-columns: 1fr .8fr .6fr 1fr; }
   .urow > span:nth-child(2), .urow > span:nth-child(5) { display: none; }

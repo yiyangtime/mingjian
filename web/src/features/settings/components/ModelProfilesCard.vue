@@ -79,8 +79,6 @@ function secs(t: number): string {
 </template>
 
 <style scoped>
-.card-h { padding: 14px 18px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.card-h h3 { margin: 0; font-size: 14.5px; font-weight: 650; }
 .cnt { font-size: 11.5px; color: var(--mute); }
 .st { margin-left: auto; font-size: 11px; padding: 2px 9px; border-radius: 11px; background: #F1F3F6; color: var(--sub); }
 .st.on { background: var(--ok-soft); color: var(--ok); }
@@ -89,31 +87,31 @@ function secs(t: number): string {
 .plist { padding: 4px 0; }
 .prow {
   display: flex; align-items: flex-start; gap: 14px;
-  padding: 14px 18px; border-bottom: 1px solid #F1F3F6;
+  padding: 14px 20px; border-bottom: 1px solid #F1F3F6;
 }
 .prow:last-child { border-bottom: none; }
 .prow.on { background: #FBFDFF; box-shadow: inset 3px 0 0 var(--accent); }
 .pmain { flex: 1; min-width: 0; }
 .ptop { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.ptop b { font-size: 13.5px; font-weight: 650; }
+.ptop b { font-size: 13.5px; font-weight: 600; }
 .ptag { font-size: 11px; padding: 2px 8px; border-radius: 999px; background: #F1F3F6; color: var(--mute); }
 .ptag.on { background: var(--ok-soft); color: var(--ok); }
 .pmeta { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin-top: 3px; }
-.pmodel { font-size: 12px; color: var(--sub); font-family: ui-monospace, Consolas, monospace; }
+.pmodel { font-size: 12px; color: var(--sub); font-family: var(--mono); }
 .pbase { font-size: 11px; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .pmeta2 { font-size: 11px; color: var(--mute); margin-top: 2px; }
 .pacts { flex: none; display: flex; gap: 6px; align-items: center; }
 .pacts .danger { color: var(--err); }
 .pfoot {
-  padding: 10px 18px 14px; font-size: 11.5px; color: var(--mute);
+  padding: 10px 20px 14px; font-size: 11.5px; color: var(--mute);
   line-height: 1.8; border-top: 1px dashed var(--line);
 }
 .blank { padding: 32px 20px; text-align: center; }
-.blank-t { font-size: 14px; font-weight: 650; }
+.blank-t { font-size: 15px; font-weight: 600; }
 .blank-t + .btn { margin-top: 16px; }
 .blank-m {
   font-size: 12px; color: var(--mute); line-height: 1.85;
   max-width: 560px; margin: 8px auto 16px;
 }
-.empty { padding: 26px 4px; font-size: 12.5px; color: var(--mute); }
+.empty { padding: 26px 20px; font-size: 12.5px; color: var(--mute); }
 </style>

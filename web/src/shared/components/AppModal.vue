@@ -1,48 +1,36 @@
 <script setup lang="ts">
-import { onBeforeUnmount, watch } from 'vue'
+import { ref, useId } from 'vue'
+import { useDialogFocus } from '../composables/dialogFocus'
 
 const props = withDefaults(defineProps<{
   open: boolean
   title: string
-  sub?: string
   width?: string
   closeOnMask?: boolean
 }>(), { width: '560px', closeOnMask: true })
 
 const emit = defineEmits<{ (e: 'close'): void }>()
+const box = ref<HTMLElement | null>(null)
+const titleId = useId()
 
-function onKey(e: KeyboardEvent): void {
-  if (e.key === 'Escape') emit('close')
-}
-
-watch(() => props.open, (v) => {
-  if (typeof document === 'undefined') return
-  if (v) {
-    document.addEventListener('keydown', onKey)
-    document.body.style.overflow = 'hidden'
-  } else {
-    document.removeEventListener('keydown', onKey)
-    document.body.style.overflow = ''
-  }
-}, { immediate: true })
-
-onBeforeUnmount(() => {
-  document.removeEventListener('keydown', onKey)
-  document.body.style.overflow = ''
-})
+useDialogFocus(() => props.open, box, () => emit('close'))
 </script>
 
 <template>
   <Teleport to="body">
     <Transition name="mj-modal">
       <div v-if="open" class="mj-mask" @click.self="closeOnMask && emit('close')">
-        <div class="mj-box" :style="{ width }" role="dialog" aria-modal="true">
+        <div
+          ref="box" class="mj-box" :style="{ width }"
+          role="dialog" aria-modal="true" :aria-labelledby="titleId" tabindex="-1"
+        >
           <div class="mj-hd">
-            <div class="mj-ht">
-              <h3>{{ title }}</h3>
-              <div v-if="sub" class="mj-sub">{{ sub }}</div>
-            </div>
-            <button class="mj-x" type="button" aria-label="关闭" @click="emit('close')">×</button>
+            <h3 :id="titleId">{{ title }}</h3>
+            <button class="mj-x" type="button" aria-label="关闭" @click="emit('close')">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <path d="M18 6 6 18M6 6l12 12" />
+              </svg>
+            </button>
           </div>
           <div class="mj-bd"><slot /></div>
           <div v-if="$slots.footer" class="mj-ft"><slot name="footer" /></div>
@@ -54,38 +42,52 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .mj-mask {
-  position: fixed; inset: 0; z-index: 90;
-  background: rgba(17, 24, 39, .44);
-  backdrop-filter: blur(2px);
+  position: fixed; inset: 0; z-index: 110;
+  background: rgba(15, 23, 42, .48);
+  backdrop-filter: blur(4px);
   display: flex; align-items: flex-start; justify-content: center;
-  padding: 8vh 16px 32px; overflow: auto;
+  padding: 7vh 16px 32px; overflow: auto; overscroll-behavior: contain;
 }
 .mj-box {
-  max-width: 94vw; background: #fff; border-radius: var(--radius);
-  box-shadow: 0 28px 70px rgba(15, 23, 42, .26), 0 2px 8px rgba(15, 23, 42, .08);
-  display: flex; flex-direction: column; max-height: 82vh;
+  max-width: 94vw; background: #fff; border-radius: var(--radius-lg);
+  border: 1px solid rgba(15, 23, 42, .06);
+  box-shadow: var(--shadow-modal);
+  display: flex; flex-direction: column; max-height: 84vh; outline: none;
 }
 .mj-hd {
-  display: flex; align-items: flex-start; gap: 12px;
-  padding: 18px 20px 14px; border-bottom: 1px solid var(--line);
+  display: flex; align-items: center; gap: 12px;
+  padding: 18px 24px 14px; border-bottom: 1px solid var(--line);
 }
-.mj-ht { flex: 1; min-width: 0; }
-.mj-hd h3 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -.1px; }
-.mj-sub { margin-top: 4px; font-size: 12px; color: var(--mute); line-height: 1.65; }
+.mj-hd h3 {
+  flex: 1; min-width: 0; margin: 0;
+  font-size: 16px; font-weight: 600; letter-spacing: -.01em;
+}
 .mj-x {
-  flex: none; width: 30px; height: 30px; border: 1px solid var(--line); border-radius: 8px;
-  background: #fff; color: var(--sub); font-size: 18px; line-height: 1;
-  cursor: pointer; transition: .14s;
+  flex: none; width: 32px; height: 32px; display: grid; place-items: center;
+  border: 1px solid transparent; border-radius: var(--radius-sm);
+  background: transparent; color: var(--mute); cursor: pointer;
+  transition: background .14s, color .14s;
 }
-.mj-x:hover { background: #F5F7FA; border-color: var(--line-strong); color: var(--ink); }
-.mj-bd { padding: 18px 20px; overflow: auto; }
+.mj-x:hover { background: #F1F3F6; color: var(--ink); }
+.mj-bd { padding: 20px 24px; overflow: auto; }
 .mj-ft {
-  padding: 14px 20px; border-top: 1px solid var(--line);
-  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 16px 24px; border-top: 1px solid var(--line);
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
 }
 
-.mj-modal-enter-active, .mj-modal-leave-active { transition: opacity .16s ease; }
+.mj-modal-enter-active, .mj-modal-leave-active { transition: opacity .18s ease; }
 .mj-modal-enter-from, .mj-modal-leave-to { opacity: 0; }
-.mj-modal-enter-active .mj-box { transition: transform .16s ease; }
-.mj-modal-enter-from .mj-box { transform: translateY(-6px); }
+.mj-modal-enter-active .mj-box { transition: transform .2s var(--ease-out), opacity .2s ease; }
+.mj-modal-leave-active .mj-box { transition: transform .14s ease-in; }
+.mj-modal-enter-from .mj-box { transform: translateY(-8px) scale(.985); opacity: 0; }
+.mj-modal-leave-to .mj-box { transform: translateY(-4px) scale(.99); opacity: 0; }
+
+@media (max-width: 560px) {
+  .mj-mask { padding: 16px; align-items: flex-end; }
+  .mj-box { width: 100% !important; max-height: 92vh; }
+  .mj-hd { padding: 16px 18px 12px; }
+  .mj-bd { padding: 16px 18px; }
+  .mj-ft { padding: 14px 18px; }
+  .mj-modal-enter-from .mj-box, .mj-modal-leave-to .mj-box { transform: translateY(14px); }
+}
 </style>

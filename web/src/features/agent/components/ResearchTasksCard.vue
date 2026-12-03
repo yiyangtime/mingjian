@@ -334,11 +334,10 @@ onUnmounted(clearTimer)
       </button>
       <button class="btn btn-ghost" :disabled="!cur" @click="schedOpen = true">设为定时</button>
     </div>
-    <div v-if="cur" class="flow">{{ cur.desc }} · {{ cur.flow }}</div>
 
     <div v-if="!loaded" class="empty">加载中…</div>
     <template v-else>
-      <div v-if="!tasks.length" class="empty">还没有研究任务：选模板、填参数后开始</div>
+      <div v-if="!tasks.length" class="empty">暂无研究任务</div>
       <div v-else class="tlist">
         <button
           v-for="t in tasks" :key="t.id" type="button"
@@ -384,8 +383,8 @@ onUnmounted(clearTimer)
             <details v-if="s.status === 'ok' || s.status === 'fail'" class="sraw">
               <summary>输入与输出</summary>
               <div class="rawgrid">
-                <div><div class="rlabel">输入</div><pre>{{ jsonText(s.args) }}</pre></div>
-                <div><div class="rlabel">输出</div><pre>{{ jsonText(s.data) }}</pre></div>
+                <div><div class="rlabel">输入</div><pre class="dark-scroll">{{ jsonText(s.args) }}</pre></div>
+                <div><div class="rlabel">输出</div><pre class="dark-scroll">{{ jsonText(s.data) }}</pre></div>
                 <div v-if="s.error" class="rerr">{{ s.error }}</div>
               </div>
             </details>
@@ -434,21 +433,17 @@ onUnmounted(clearTimer)
 
 <style scoped>
 .rt { margin-top: 16px; }
-.card-h { padding: 14px 18px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.card-h h3 { margin: 0; font-size: 14.5px; font-weight: 650; }
 .cnt { font-size: 11.5px; color: var(--mute); }
 .tools { margin-left: auto; }
-.btn .spin { border-color: rgba(255, 255, 255, .35); border-top-color: #fff; }
 
 .newbar {
   display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-  padding: 14px 18px; border-bottom: 1px solid var(--line); background: #FCFDFE;
+  padding: 14px 20px; border-bottom: 1px solid var(--line); background: #FCFDFE;
 }
 .newbar select { width: 140px; }
 .newbar input { width: 180px; }
-.flow { padding: 9px 18px; font-size: 11.5px; color: var(--mute); border-bottom: 1px solid var(--line); }
 
-.tlist { padding: 4px 18px 8px; }
+.tlist { padding: 4px 20px 8px; }
 .trow {
   width: 100%; display: flex; align-items: center; gap: 10px; padding: 10px 8px;
   border: none; border-bottom: 1px solid #F1F3F6; background: none; cursor: pointer; text-align: left;
@@ -465,13 +460,13 @@ onUnmounted(clearTimer)
 .st.failed, .st.cancelled { background: var(--warn-soft); color: var(--warn); }
 
 .detail { border-top: 1px solid var(--line); }
-.dhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 13px 18px; background: #FCFDFE; }
+.dhead { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 13px 20px; background: #FCFDFE; }
 .dhead b { font-size: 13.5px; }
-.mono { font-family: ui-monospace, Consolas, monospace; font-size: 11px; color: var(--mute); }
+.mono { font-family: var(--mono); font-size: 11px; color: var(--mute); }
 .prog { font-size: 11.5px; color: var(--mute); }
 .dacts { margin-left: auto; display: flex; gap: 6px; }
 
-.steps { padding: 8px 18px 4px; }
+.steps { padding: 8px 20px 4px; }
 .step { display: flex; gap: 10px; padding: 9px 0; }
 .dot { flex: none; width: 9px; height: 9px; border-radius: 50%; background: #D6DCE5; margin-top: 5px; }
 .dot.running { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
@@ -489,23 +484,23 @@ onUnmounted(clearTimer)
 .rawgrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 6px; }
 .rlabel { font-size: 10.5px; color: var(--mute); margin-bottom: 4px; }
 pre {
-  margin: 0; padding: 10px 12px; border-radius: 9px; background: #121A28; color: #D7E2F0;
-  font-size: 11px; line-height: 1.65; max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word;
+  margin: 0; padding: 12px 14px; border-radius: var(--radius); background: #141B27; color: #D7E2F0;
+  font: 11px/1.7 var(--mono); max-height: 260px; overflow: auto; white-space: pre-wrap; word-break: break-word;
 }
 .rerr { grid-column: 1 / -1; font-size: 11.5px; color: var(--err); }
 
-.err { padding: 6px 18px 10px; font-size: 12px; color: var(--err); }
+.err { padding: 6px 20px 10px; font-size: 12px; color: var(--err); }
 
-.res { border-top: 1px solid var(--line); padding: 14px 18px 18px; }
+.res { border-top: 1px solid var(--line); padding: 14px 20px 18px; }
 .rsec { margin-bottom: 14px; }
-.rsec h4 { margin: 0 0 6px; font-size: 12.5px; font-weight: 650; color: var(--ink); }
+.rsec h4 { margin: 0 0 6px; font-size: 12.5px; font-weight: 600; color: var(--ink); }
 .rsec ul { margin: 0; padding-left: 18px; }
 .rsec li { font-size: 12.5px; line-height: 1.8; color: var(--sub); word-break: break-word; }
 .rsec a { color: var(--accent); text-decoration: none; }
 .rsec a:hover { text-decoration: underline; }
 .rmeta { font-size: 11px; color: var(--mute); }
 
-.empty { padding: 26px 18px; font-size: 12.5px; color: var(--mute); }
+.empty { padding: 26px 20px; font-size: 12.5px; color: var(--mute); }
 
 .sform { display: flex; gap: 14px; flex-wrap: wrap; }
 .sform label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--sub); }

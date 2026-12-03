@@ -42,8 +42,6 @@ const emit = defineEmits<{ (e: 'refresh'): void }>()
 </template>
 
 <style scoped>
-.card-h { padding: 14px 18px; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.card-h h3 { margin: 0; font-size: 14.5px; font-weight: 650; }
 .st { margin-left: auto; font-size: 11px; padding: 2px 9px; border-radius: 11px; background: #F1F3F6; color: var(--sub); }
 .st.on { background: var(--ok-soft); color: var(--ok); }
 
@@ -54,7 +52,7 @@ const emit = defineEmits<{ (e: 'refresh'): void }>()
 .sys .v { font-size: 13px; margin-top: 3px; line-height: 1.7; word-break: break-all; }
 .sys.wide { grid-column: span 2; }
 .syserr {
-  margin: 14px 18px; padding: 10px 12px; border-radius: 8px;
+  margin: 14px 20px; padding: 10px 12px; border-radius: 8px;
   background: var(--err-soft); color: var(--err); font-size: 12px; line-height: 1.7;
 }
 </style>

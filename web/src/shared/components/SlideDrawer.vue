@@ -1,38 +1,33 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, watch } from 'vue'
+import { ref, useId } from 'vue'
+import { useDialogFocus } from '../composables/dialogFocus'
 
 const props = defineProps<{ open: boolean; title?: string; subtitle?: string }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 
-// 抽屉打开时支持 Esc 关闭，和原多页版本的手感保持一致
-function onKey(e: KeyboardEvent): void {
-  if (e.key === 'Escape' && props.open) emit('close')
-}
-onMounted(() => document.addEventListener('keydown', onKey))
-onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
-
-// 打开抽屉时锁住页面滚动，关闭后恢复
-watch(
-  () => props.open,
-  (v) => {
-    document.body.style.overflow = v ? 'hidden' : ''
-  },
-)
-onBeforeUnmount(() => {
-  document.body.style.overflow = ''
-})
+const panel = ref<HTMLElement | null>(null)
+const titleId = useId()
+useDialogFocus(() => props.open, panel, () => emit('close'))
 </script>
 
 <template>
   <Teleport to="body">
     <div class="dw-ov" :class="{ on: open }" @click="emit('close')"></div>
-    <aside class="dw" :class="{ on: open }">
+    <aside
+      ref="panel" class="dw" :class="{ on: open }"
+      role="dialog" aria-modal="true" :aria-labelledby="titleId"
+      :aria-hidden="!open" :inert="!open" tabindex="-1"
+    >
       <div class="dw-head">
-        <div>
-          <div class="t">{{ title }}</div>
+        <div class="dw-title">
+          <h2 :id="titleId" class="t">{{ title }}</h2>
           <div v-if="subtitle" class="s">{{ subtitle }}</div>
         </div>
-        <button class="dw-x" type="button" @click="emit('close')">×</button>
+        <button class="dw-x" type="button" aria-label="关闭" @click="emit('close')">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+        </button>
       </div>
       <div class="dw-body"><slot /></div>
       <div v-if="$slots.footer" class="dw-foot"><slot name="footer" /></div>
@@ -42,32 +37,41 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .dw-ov {
-  position: fixed; inset: 0; background: rgba(18, 23, 33, .36); backdrop-filter: blur(1.5px);
-  opacity: 0; pointer-events: none; transition: .2s; z-index: 40;
+  position: fixed; inset: 0; background: rgba(15, 23, 42, .42); backdrop-filter: blur(2px);
+  opacity: 0; pointer-events: none; transition: opacity .2s ease; z-index: 60;
 }
 .dw-ov.on { opacity: 1; pointer-events: auto; }
 .dw {
   position: fixed; top: 0; right: 0; height: 100%; width: 560px; max-width: 94vw;
-  background: #fff; box-shadow: -16px 0 52px rgba(18, 23, 33, .18);
-  transform: translateX(102%); transition: .26s cubic-bezier(.4, 0, .2, 1);
-  z-index: 41; display: flex; flex-direction: column;
+  background: #fff; box-shadow: -24px 0 64px -24px rgba(15, 23, 42, .32);
+  transform: translateX(102%); transition: transform .28s var(--ease-out);
+  z-index: 61; display: flex; flex-direction: column; outline: none;
 }
 .dw.on { transform: none; }
 .dw-head {
-  padding: 18px 22px; border-bottom: 1px solid var(--line);
-  display: flex; gap: 12px; align-items: flex-start;
+  padding: 20px 24px; border-bottom: 1px solid var(--line);
+  display: flex; gap: 16px; align-items: flex-start;
 }
-.dw-head .t { font-weight: 650; font-size: 15px; letter-spacing: -.1px; }
-.dw-head .s { font-size: 12px; color: var(--mute); margin-top: 3px; line-height: 1.65; }
+.dw-title { flex: 1; min-width: 0; }
+.dw-head .t { margin: 0; font-weight: 600; font-size: 16px; letter-spacing: -.01em; line-height: 1.4; }
+.dw-head .s { font-size: 12px; color: var(--mute); margin-top: 4px; line-height: 1.6; }
 .dw-x {
-  margin-left: auto; width: 30px; height: 30px; flex: none;
-  display: grid; place-items: center; background: #fff; border: 1px solid var(--line);
-  border-radius: 8px; font-size: 18px; color: var(--sub); cursor: pointer; line-height: 1; transition: .14s;
+  margin-left: auto; width: 32px; height: 32px; flex: none;
+  display: grid; place-items: center; background: transparent; border: 1px solid transparent;
+  border-radius: var(--radius-sm); color: var(--mute); cursor: pointer;
+  transition: background .14s, color .14s;
 }
-.dw-x:hover { background: #F5F7FA; border-color: var(--line-strong); color: var(--ink); }
-.dw-body { flex: 1; overflow: auto; padding: 20px 22px; }
+.dw-x:hover { background: #F1F3F6; color: var(--ink); }
+.dw-body { flex: 1; overflow: auto; padding: 22px 24px; overscroll-behavior: contain; }
 .dw-foot {
-  padding: 14px 22px; border-top: 1px solid var(--line);
+  padding: 16px 24px; border-top: 1px solid var(--line);
   display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+}
+
+@media (max-width: 560px) {
+  .dw { width: 100%; max-width: 100%; }
+  .dw-head { padding: 16px 18px; }
+  .dw-body { padding: 18px; }
+  .dw-foot { padding: 14px 18px; }
 }
 </style>

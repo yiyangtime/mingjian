@@ -35,7 +35,6 @@ function srcLabel(j: { source?: string; support?: number }): string {
   <AppModal
     :open="open"
     title="判断留痕"
-    :sub="data ? `规则 ${data.requested ?? data.rule.length} 条，采用 ${data.accepted ?? 0} 条，拦截 ${data.rejected.length} 条 ｜ 模型：${data.model}` : '规则版与改写版逐条对照'"
     width="760px"
     @close="emit('close')"
   >
@@ -51,7 +50,7 @@ function srcLabel(j: { source?: string; support?: number }): string {
             <span class="mute">{{ srcLabel(j) }}</span>
           </div>
         </div>
-        <div v-if="!data.final.length" class="mute">没有可用判断。</div>
+        <div v-if="!data.final.length" class="mute">暂无判断</div>
       </div>
 
       <div v-if="data.rejected.length" class="grp">
@@ -81,7 +80,7 @@ function srcLabel(j: { source?: string; support?: number }): string {
 <style scoped>
 .mute { color: var(--mute); font-size: 13px; line-height: 1.7; }
 .grp { margin-bottom: 18px; }
-.grp h4 { margin: 0 0 8px; font-size: 13px; font-weight: 650; }
+.grp h4 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
 .n { margin-left: 4px; font-weight: 500; color: var(--mute); }
 .n.bad { color: #B45309; }
 .item { padding: 9px 11px; border: 1px solid var(--line); border-radius: 9px; margin-bottom: 8px; }
@@ -90,7 +89,7 @@ function srcLabel(j: { source?: string; support?: number }): string {
 .tx { font-size: 13px; line-height: 1.68; }
 .mt { margin-top: 5px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; }
 .mt.bad { color: #B45309; }
-.tag { padding: 1px 7px; border-radius: 6px; background: #F1F4F8; color: var(--sub); font-size: 11px; }
+.tag { padding: 1px 7px; border-radius: 6px; background: #F1F3F6; color: var(--sub); font-size: 11px; }
 .raw { margin: 6px 0 0; padding: 10px; background: #F7F8FA; border-radius: 8px; font-size: 11px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; }
-summary { cursor: pointer; font-size: 13px; font-weight: 650; }
+summary { cursor: pointer; font-size: 13px; font-weight: 600; }
 </style>

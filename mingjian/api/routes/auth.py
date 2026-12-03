@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse
 
 from ...config import CFG
 from ...services import auth as authsvc
+from ...services import avatar as avatarsvc
 
 router = APIRouter(tags=["登录与权限"])
 
@@ -72,10 +73,22 @@ def set_avatar(request: Request, data: dict | None = Body(default=None)):
     """本人更换头像；avatar 传空串恢复默认字母头像。"""
     me = _current(request)
     try:
-        user = authsvc.set_avatar(me["id"], str((data or {}).get("avatar") or ""))
+        user = authsvc.set_avatar(me["id"], str(
+            (data or {}).get("avatar") or ""))
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {"ok": True, "user": user}
+
+
+@router.post("/api/auth/avatar/generate")
+def generate_avatar(request: Request, data: dict | None = Body(default=None)):
+    """按展示名与风格偏好生成头像方案；不落库，确认后由前端上传 JPEG。"""
+    me = _current(request)
+    try:
+        spec = avatarsvc.generate(me, str((data or {}).get("hint") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "spec": spec}
 
 
 @router.get("/api/users")

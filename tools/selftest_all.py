@@ -23,6 +23,7 @@
 # ruff: noqa: E402, I001  —— 导入顺序交给 IDE / isort；运行依赖已安装的 mingjian 包（pip install -e）
 from mingjian.services import (
     auth,
+    avatar,
     discover,
     extract,
     govpolicy,
@@ -3818,7 +3819,8 @@ def _auth_users():
         assert row and row["password_hash"].startswith("pbkdf2_sha256$")
         assert boot["password"] not in row["password_hash"]
         assert auth.verify_password(boot["password"], row["password_hash"])
-        assert not auth.verify_password(boot["password"] + "x", row["password_hash"])
+        assert not auth.verify_password(
+            boot["password"] + "x", row["password_hash"])
 
         # 角色门槛：读接口 viewer、写接口 analyst、配置与用户管理 admin
         assert auth.required_role("GET", "/api/runs") == "viewer"
@@ -3826,6 +3828,8 @@ def _auth_users():
         assert auth.required_role("GET", "/api/access/llm/config") == "admin"
         assert auth.required_role("POST", "/api/users") == "admin"
         assert auth.required_role("POST", "/api/auth/avatar") == "viewer"
+        assert auth.required_role(
+            "POST", "/api/auth/avatar/generate") == "viewer"
         assert auth.required_role("GET", "/api/governance/health") is None
         assert auth.required_role("POST", "/api/auth/login") is None
         assert not auth.role_at_least("viewer", "analyst")
@@ -3870,6 +3874,51 @@ def _auth_users():
             raise AssertionError("超大头像不应写入")
         assert auth.set_avatar(viewer["id"], "")["avatar"] == ""
 
+        # AI 头像：只返回方案、不落库；契约不合法重试后报错；短时间重复生成被拒
+        old_avail, old_chat = avatar.llm.available, avatar.llm.chat
+        try:
+            avatar.llm.available = lambda: False
+            try:
+                avatar.generate({"id": "u1", "name": "只读同事"})
+            except ValueError as e:
+                assert "未配置模型" in str(e), e
+            else:
+                raise AssertionError("未配置模型时不应生成")
+            avatar.llm.available = lambda: True
+            avatar.llm.chat = lambda *a, **k: (
+                '{"bg":["#123456","#ABCDEF"],"fg":"#FFF","glyph":"狐","pattern":"rings"}')
+            avatar._last.clear()
+            spec = avatar.generate({"id": "u1", "name": "只读同事"}, "蓝色")
+            assert spec == {"bg": ["#123456", "#abcdef"], "fg": "#ffffff",
+                            "glyph": "狐", "pattern": "rings"}, spec
+            assert store.get_user_by_id(viewer["id"])["avatar"] == ""
+            try:
+                avatar.generate({"id": "u1", "name": "只读同事"})
+            except ValueError as e:
+                assert "太频繁" in str(e), e
+            else:
+                raise AssertionError("重复生成应被冷却拒绝")
+            avatar.llm.chat = lambda *a, **k: (
+                '{"bg":["#123456"],"fg":"#fff","glyph":"狐","pattern":"rings"}')
+            avatar._last.clear()
+            try:
+                avatar.generate({"id": "u1", "name": "只读同事"})
+            except ValueError as e:
+                assert "格式" in str(e), e
+            else:
+                raise AssertionError("非法配色不应通过")
+            avatar.llm.chat = lambda *a, **k: "不是 JSON"
+            avatar._last.clear()
+            try:
+                avatar.generate({"id": "u1", "name": "只读同事"})
+            except ValueError as e:
+                assert "格式" in str(e), e
+            else:
+                raise AssertionError("非 JSON 输出不应通过")
+        finally:
+            avatar.llm.available, avatar.llm.chat = old_avail, old_chat
+            avatar._last.clear()
+
         assert auth.resolve("") is None and auth.resolve("not-a-token") is None
 
         # 退出只废当前令牌；过期会话直接拒绝并清掉
@@ -3881,9 +3930,11 @@ def _auth_users():
 
         # 改口令 / 停用会废掉旧会话
         out2 = auth.login("viewer1", "View123456")
-        auth.save_user({"id": viewer["id"], "password": "View654321"}, by_id="")
+        auth.save_user(
+            {"id": viewer["id"], "password": "View654321"}, by_id="")
         assert auth.resolve(out2["token"]) is None
-        assert auth.login("viewer1", "View654321")["user"]["username"] == "viewer1"
+        assert auth.login("viewer1", "View654321")[
+            "user"]["username"] == "viewer1"
         auth.set_enabled(viewer["id"], False, by_id="")
         try:
             auth.login("viewer1", "View654321")
@@ -3911,7 +3962,8 @@ def _auth_users():
         else:
             raise AssertionError("不允许删除自己")
         try:
-            auth.save_user({"id": admin_row["id"], "role": "analyst"}, by_id="")
+            auth.save_user(
+                {"id": admin_row["id"], "role": "analyst"}, by_id="")
         except ValueError as e:
             assert "管理员" in str(e), e
         else:

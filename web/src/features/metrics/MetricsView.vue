@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import AppHeader from '../../shared/components/AppHeader.vue'
+import PageHeader from '../../shared/components/PageHeader.vue'
 import { api } from '../../shared/api'
 import { toast } from '../../shared/composables/toast'
 import { esc } from '../../shared/lib/format'
@@ -246,7 +247,7 @@ function sparkPoints(data?: number[]): string {
 }
 
 function sparkColor(m: Indicator): string {
-  return (m.yoy || 0) >= 0 ? '#D93025' : '#0E9F6E'
+  return (m.yoy || 0) >= 0 ? '#B42318' : '#0B7A57'
 }
 
 const curMetric = computed(() => metrics.value.find((m) => m.k === cur.value) || null)
@@ -368,13 +369,15 @@ onMounted(() => {
   <AppHeader :task="entityText" />
 
   <div class="wrap">
+    <PageHeader title="指标透视" />
+
     <!-- 研究主体 -->
     <section class="card qbar">
       <div class="k">研究主体</div>
       <div class="qrow">
         <input
           v-model="company" type="text" class="company-input"
-          placeholder="输入公司名"
+          placeholder="公司名"
           @keydown.enter="loadCompany()"
         >
         <button class="btn btn-primary" :disabled="loading || !company.trim()" @click="loadCompany()">
@@ -384,16 +387,6 @@ onMounted(() => {
           刷新数据
         </button>
       </div>
-    </section>
-
-    <!-- 尚未取数：给出下一步引导，避免主体区留白 -->
-    <section v-if="!searched && !loading && !loadErr" class="card start-empty">
-      <h2>输入公司名，生成指标专题</h2>
-      <p class="lead">
-        按定期报告指标与主营构成生成专题：先列事实，再下判断、给建议，最后列出待验证与缺口；
-        每条结论都能点回原文。上市公司自动解析代码，非上市企业按名称建档。
-      </p>
-      <p class="tip">指标缓存 30 分钟，数字没变时先确认是否命中缓存。</p>
     </section>
 
     <!-- 取数失败 -->
@@ -423,17 +416,18 @@ onMounted(() => {
     <div v-if="(searched || loading) && !loadErr" class="grid3">
       <!-- 指标列 -->
       <section class="card">
-        <div class="sec-h2">
-          <span class="bar" style="background: #1A6DD5"></span>经营指标
-          <span class="n">{{ metrics.length ? metrics.length + ' 项' : '—' }}</span>
+        <div class="card-h">
+          <h3>经营指标</h3>
+          <span class="hint">{{ metrics.length ? metrics.length + ' 项' : '—' }}</span>
         </div>
-        <div v-if="loading" class="empty">正在取公开财报与主营构成…</div>
+        <div v-if="loading" class="empty">正在取数…</div>
         <div v-else-if="!metrics.length" class="empty">暂无公开财报指标</div>
         <div class="m-list">
           <div
             v-for="m in metrics" :key="m.k" class="m-item"
-            :class="{ on: cur === m.k }" title="点击查看口径、来源与关联情报"
+            :class="{ on: cur === m.k }" role="button" tabindex="0" :aria-pressed="cur === m.k"
             @click="selectMetric(m.k)"
+            @keydown.enter.prevent="selectMetric(m.k)" @keydown.space.prevent="selectMetric(m.k)"
           >
             <div class="m-top">
               <div class="m-name">{{ m.name }}</div>
@@ -454,8 +448,8 @@ onMounted(() => {
 
       <!-- 专题报告 -->
       <section class="card">
-        <div class="sec-h2">
-          <span class="bar" style="background: #E0A400"></span>专题报告
+        <div class="card-h">
+          <h3>专题报告</h3>
         </div>
         <div class="pane-body">
           <h4 class="ph">一、事实</h4>
@@ -472,14 +466,14 @@ onMounted(() => {
                   v-if="f.url" class="src src-a" :href="f.url" target="_blank" rel="noopener"
                   :title="'打开原文：' + (f.src_title || f.src)"
                 >{{ f.src }} ↗</a>
-                <span v-else class="src src-none" title="该来源未定位到原文，需人工核对">{{ f.src }}（无原文链接）</span>
+                <span v-else class="src src-none" title="未定位到原文">{{ f.src }}（无原文链接）</span>
               </div>
               <div v-for="f in extraFacts" :key="f.id" class="fact">
                 <span class="idx">{{ f.id }}</span><span v-html="f.html"></span>
                 <span class="ftag">取数并入</span>
                 <span class="src src-none" :title="f.src">{{ f.src }}</span>
               </div>
-              <div v-if="!((topic?.facts || []).length || extraFacts.length)" class="fact">暂无事实条目。</div>
+              <div v-if="!((topic?.facts || []).length || extraFacts.length)" class="fact">暂无事实</div>
             </template>
           </div>
 
@@ -487,16 +481,16 @@ onMounted(() => {
           <div v-for="(j, i) in topic?.judgments || []" :key="i" class="judge">
             <span class="idx2">J{{ i + 1 }}</span>{{ j.text }}
             <span class="conf" :class="j.conf === '中' ? 'mid' : j.conf === '低' ? 'low' : ''">置信度 {{ j.conf }}</span>
-            <span class="src" @click="focusBasis(j.basis)">依据 {{ j.basis }}</span>
+            <span class="src" role="button" tabindex="0" @click="focusBasis(j.basis)" @keydown.enter.prevent="focusBasis(j.basis)" @keydown.space.prevent="focusBasis(j.basis)">依据 {{ j.basis }}</span>
             <div v-if="j.note" class="jnote">{{ j.note }}</div>
           </div>
-          <div v-if="!loading && !(topic?.judgments || []).length" class="fact">本期没有可下判断的内容。</div>
+          <div v-if="!loading && !(topic?.judgments || []).length" class="fact">暂无判断</div>
 
           <h4 class="ph">三、建议</h4>
           <ul v-if="topic?.advice?.length" class="advice-list">
             <li v-for="(a, i) in topic.advice" :key="i">{{ a }}</li>
           </ul>
-          <div v-else class="fact">本期不给建议。</div>
+          <div v-else class="fact">暂无建议</div>
 
           <h4 class="ph">四、待验证与缺口</h4>
           <ul v-if="gapItems.length" class="open-q">
@@ -508,10 +502,10 @@ onMounted(() => {
 
       <!-- 右侧：口径 / 关联情报 / 血缘 -->
       <section class="card">
-        <div class="seg fill ptabs">
-          <div class="seg-i" :class="{ on: pane === 'cal' }" @click="pane = 'cal'">口径定义</div>
-          <div class="seg-i" :class="{ on: pane === 'ev' }" @click="pane = 'ev'">关联情报</div>
-          <div class="seg-i" :class="{ on: pane === 'ln' }" @click="pane = 'ln'">数据血缘</div>
+        <div class="seg fill ptabs" role="tablist">
+          <div class="seg-i" :class="{ on: pane === 'cal' }" role="tab" :aria-selected="pane === 'cal'" tabindex="0" @click="pane = 'cal'" @keydown.enter.prevent="pane = 'cal'" @keydown.space.prevent="pane = 'cal'">口径定义</div>
+          <div class="seg-i" :class="{ on: pane === 'ev' }" role="tab" :aria-selected="pane === 'ev'" tabindex="0" @click="pane = 'ev'" @keydown.enter.prevent="pane = 'ev'" @keydown.space.prevent="pane = 'ev'">关联情报</div>
+          <div class="seg-i" :class="{ on: pane === 'ln' }" role="tab" :aria-selected="pane === 'ln'" tabindex="0" @click="pane = 'ln'" @keydown.enter.prevent="pane = 'ln'" @keydown.space.prevent="pane = 'ln'">数据血缘</div>
         </div>
         <div v-if="!curMetric" class="empty">未选择指标</div>
         <template v-else>
@@ -556,14 +550,14 @@ onMounted(() => {
 
     <!-- 产业结构 -->
     <section v-if="(searched || loading) && !loadErr" class="card section-gap">
-      <div class="sec-h2">
-        <span class="bar" style="background: #7C4DFF"></span>产业结构
-        <span class="n">{{ structNote }}</span>
+      <div class="card-h">
+        <h3>产业结构</h3>
+        <span class="hint">{{ structNote }}</span>
       </div>
       <div class="pane-body">
-        <div class="seg ptabs inline">
-          <div class="seg-i" :class="{ on: sKind === 'prod' }" @click="sKind = 'prod'">按产品</div>
-          <div class="seg-i" :class="{ on: sKind === 'reg' }" @click="sKind = 'reg'">按地区</div>
+        <div class="seg ptabs inline" role="tablist">
+          <div class="seg-i" :class="{ on: sKind === 'prod' }" role="tab" :aria-selected="sKind === 'prod'" tabindex="0" @click="sKind = 'prod'" @keydown.enter.prevent="sKind = 'prod'" @keydown.space.prevent="sKind = 'prod'">按产品</div>
+          <div class="seg-i" :class="{ on: sKind === 'reg' }" role="tab" :aria-selected="sKind === 'reg'" tabindex="0" @click="sKind = 'reg'" @keydown.enter.prevent="sKind = 'reg'" @keydown.space.prevent="sKind = 'reg'">按地区</div>
         </div>
         <div class="st-wrap">
           <div v-if="!structRows.length" class="fact">未取到主营业务构成</div>
@@ -600,8 +594,8 @@ onMounted(() => {
 
     <!-- 场景化取数 -->
     <section v-if="(searched || loading) && !loadErr" ref="queryEl" class="card section-gap">
-      <div class="sec-h2">
-        <span class="bar" style="background: #0E9F6E"></span>场景化取数
+      <div class="card-h">
+        <h3>场景化取数</h3>
       </div>
       <div class="pane-body">
         <div class="qform">
@@ -652,12 +646,12 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.wrap { width: 100%; margin: 0; padding: 26px clamp(20px, 2.4vw, 40px) 72px; }
-.section-gap { margin-top: 18px; }
+.wrap { width: 100%; max-width: 1560px; margin: 0 auto; padding: 24px clamp(20px, 2.4vw, 40px) 72px; }
+.section-gap { margin-top: 16px; }
 
 /* 研究主体 */
 .qbar { padding: 18px 20px; margin-bottom: 16px; }
-.qbar .k { font-size: 11.5px; color: var(--mute); margin-bottom: 8px; letter-spacing: .05em; }
+.qbar .k { font-size: 12px; color: var(--mute); margin-bottom: 8px; }
 .qrow { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 
 /* 取数失败 */
@@ -665,12 +659,6 @@ onMounted(() => {
 .err-start h2 { margin: 0 0 10px; font-size: 15px; color: var(--err); }
 .err-start .lead { margin: 0 0 16px; font-size: 12.5px; color: var(--sub); line-height: 1.9; max-width: 760px; }
 .company-input { min-width: 300px; }
-
-/* 尚未取数 */
-.start-empty { padding: 24px 26px; margin-top: 14px; }
-.start-empty h2 { margin: 0 0 10px; font-size: 15px; }
-.start-empty .lead { margin: 0; font-size: 12.5px; color: var(--sub); line-height: 1.9; max-width: 760px; }
-.start-empty .tip { margin: 12px 0 0; font-size: 11.5px; color: var(--mute); }
 
 /* 专题头 */
 .topic-head { display: flex; gap: 22px; align-items: flex-start; justify-content: space-between; padding: 20px 22px; margin-bottom: 16px; }
@@ -680,7 +668,7 @@ onMounted(() => {
   background: var(--accent-soft); color: var(--accent); font-family: var(--mono);
 }
 .th-tpl { font-size: 12px; color: var(--mute); }
-.th-q { font-size: 17px; font-weight: 650; line-height: 1.65; margin-top: 10px; max-width: 820px; letter-spacing: -.15px; }
+.th-q { font-size: 17px; font-weight: 600; line-height: 1.65; margin-top: 10px; max-width: 820px; letter-spacing: -.01em; }
 .th-r { display: flex; gap: 30px; flex: none; padding-top: 4px; }
 .th-stat { text-align: center; }
 .th-stat b { display: block; font-size: 22px; font-weight: 680; line-height: 1.3; letter-spacing: -.3px; }
@@ -691,13 +679,7 @@ onMounted(() => {
 .grid3 { display: grid; grid-template-columns: 296px minmax(0, 1fr) 360px; gap: 16px; align-items: start; }
 @media (max-width: 1180px) { .grid3 { grid-template-columns: 1fr; } }
 
-.sec-h2 {
-  display: flex; align-items: center; gap: 9px; padding: 13px 18px;
-  border-bottom: 1px solid var(--line); font-size: 13px; font-weight: 650;
-}
-.sec-h2 .bar { width: 3px; height: 14px; border-radius: 2px; flex: none; }
-.sec-h2 .n { font-weight: 400; color: var(--mute); font-size: 11.5px; margin-left: auto; text-align: right; }
-.pane-body { padding: 16px 18px 18px; }
+.pane-body { padding: 16px 20px 18px; }
 
 /* 指标列表 */
 .m-list { padding: 4px 0 6px; }
@@ -710,34 +692,34 @@ onMounted(() => {
 .m-item.on { background: #F5F9FF; }
 .m-item.on::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--accent); }
 .m-top { display: flex; align-items: baseline; gap: 6px; }
-.m-name { font-size: 12.5px; color: #4A5058; flex: 1; }
+.m-name { font-size: 13px; color: var(--sub); flex: 1; }
 .m-val { font-size: 17px; font-weight: 680; letter-spacing: -.3px; }
-.m-val small { font-size: 10.5px; font-weight: 400; color: var(--mute); margin-left: 1px; }
-.m-sub { display: flex; gap: 10px; margin-top: 4px; font-size: 11px; padding-right: 56px; }
-.up { color: #D93025; }
-.down { color: #0E9F6E; }
+.m-val small { font-size: 11px; font-weight: 400; color: var(--mute); margin-left: 2px; }
+.m-sub { display: flex; gap: 10px; margin-top: 4px; font-size: 11.5px; padding-right: 56px; }
+.up { color: #B42318; }
+.down { color: #0B7A57; }
 .m-spark { position: absolute; right: 12px; bottom: 10px; opacity: .5; }
 .m-item.on .m-spark { opacity: 1; }
 
 /* 专题报告 */
-.ph { font-size: 13.5px; font-weight: 650; margin: 20px 0 10px; }
+.ph { font-size: 14px; font-weight: 600; letter-spacing: -.01em; margin: 22px 0 10px; }
 .ph:first-child { margin-top: 2px; }
 .fact, .judge {
   position: relative; padding: 10px 14px 10px 36px; border-radius: 8px;
   margin-bottom: 8px; line-height: 1.85; font-size: 13px;
 }
-.fact { background: #F8FAFC; }
+.fact { background: #F9FAFB; }
 .judge { background: #FFFBF0; }
 .fact.focus { box-shadow: inset 0 0 0 1.5px #E0A400; }
 .fact .idx, .judge .idx2 {
-  position: absolute; left: 11px; top: 11px; font-size: 10px; font-weight: 650;
+  position: absolute; left: 11px; top: 11px; font-size: 10px; font-weight: 600;
   width: 17px; height: 17px; border-radius: 4px; display: flex; align-items: center; justify-content: center;
 }
 .fact .idx { background: #E8F0FA; color: var(--accent); }
 .judge .idx2 { background: #FBEFD2; color: #8A6A16; }
 .src {
-  display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; color: #6B7280;
-  background: #fff; border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px;
+  display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--mute);
+  background: #fff; border: 1px solid var(--line); border-radius: var(--radius-xs); padding: 1px 6px;
   margin-left: 4px; vertical-align: 1px; cursor: pointer; white-space: nowrap;
 }
 .src:hover { border-color: var(--accent); color: var(--accent); }
@@ -751,19 +733,19 @@ a.src-a:hover { background: #F2F7FE; }
   font-variant-numeric: tabular-nums; font-weight: 600;
 }
 .conf {
-  font-size: 10.5px; padding: 1px 6px; border-radius: 4px; margin-left: 6px;
-  background: #F1F3F6; color: #6B7280; vertical-align: 1px; white-space: nowrap;
+  font-size: 11px; padding: 1px 7px; border-radius: var(--radius-xs); margin-left: 6px;
+  background: #F1F3F6; color: var(--mute); vertical-align: 1px; white-space: nowrap;
 }
 .conf.mid { background: #FFF4E0; color: #8A6A16; }
 .conf.low { background: #FDECEA; color: #B3261E; }
 .ftag {
-  display: inline-block; font-size: 10px; padding: 0 5px; border-radius: 3px;
-  background: #F1F3F6; color: #6B7280; margin-left: 6px; vertical-align: 1px;
+  display: inline-block; font-size: 10.5px; padding: 0 6px; border-radius: var(--radius-xs);
+  background: #F1F3F6; color: var(--mute); margin-left: 6px; vertical-align: 1px;
 }
-.jnote { font-size: 11px; color: var(--mute); margin-top: 4px; line-height: 1.7; }
+.jnote { font-size: 11.5px; color: var(--mute); margin-top: 4px; line-height: 1.7; }
 .advice-list { margin: 0; padding-left: 18px; }
 .advice-list li { font-size: 12.5px; line-height: 1.95; color: #33383F; margin-bottom: 7px; }
-.advice-list li::marker { color: #0E9F6E; }
+.advice-list li::marker { color: #0B7A57; }
 .open-q { margin: 0; padding-left: 18px; font-size: 12px; color: #5F6672; line-height: 1.9; }
 .open-q li { margin-bottom: 6px; }
 .open-q li::marker { color: var(--mute); }
@@ -773,15 +755,15 @@ a.src-a:hover { background: #F2F7FE; }
 .ptabs .seg-i { font-size: 12.5px; padding: 6px 0; }
 .ptabs.inline { width: fit-content; margin: 0 0 12px; }
 .ptabs.inline .seg-i { flex: none; padding: 5px 12px; }
-.m-title { font-size: 13.5px; font-weight: 650; margin-bottom: 12px; }
+.m-title { font-size: 13.5px; font-weight: 600; margin-bottom: 12px; }
 .m-title-sub { font-weight: 400; color: var(--mute); font-size: 11px; margin-left: 6px; }
 .kv { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px dashed #F1F3F6; font-size: 12.5px; line-height: 1.75; }
 .kv:last-of-type { border-bottom: none; }
 .kv .k { flex: 0 0 64px; color: var(--mute); }
 .kv .v { flex: 1; color: var(--ink); word-break: break-word; }
 .kv .v code {
-  font-family: ui-monospace, Consolas, monospace; font-size: 11.5px;
-  background: #F6F7F9; padding: 1px 5px; border-radius: 3px;
+  font-family: var(--mono); font-size: 11.5px;
+  background: #F1F3F6; padding: 1px 5px; border-radius: 3px;
 }
 .ev { padding: 9px 11px; border: 1px solid #F1F3F6; border-radius: 7px; margin-bottom: 8px; position: relative; }
 .ev-t { font-size: 12.5px; line-height: 1.75; padding-right: 34px; }
@@ -789,7 +771,7 @@ a.src-a:hover { background: #F2F7FE; }
 .ev-l { position: absolute; right: 9px; top: 9px; font-size: 10px; color: #B0B7C3; }
 .ln-row { display: flex; align-items: center; gap: 8px; padding: 7px 0; font-size: 12px; }
 .ln-i {
-  width: 18px; height: 18px; border-radius: 50%; background: #EFF3FF; color: var(--accent);
+  width: 18px; height: 18px; border-radius: 50%; background: var(--accent-soft); color: var(--accent);
   font-size: 10.5px; display: grid; place-items: center; flex: none;
 }
 .ln-n { flex: 1; }
@@ -801,14 +783,14 @@ a.src-a:hover { background: #F2F7FE; }
 .st-wrap table { width: 100%; border-collapse: collapse; font-size: 13px; }
 .st-wrap th {
   text-align: left; font-weight: 600; color: var(--mute); font-size: 12px;
-  padding: 9px 12px; background: #F8FAFC; border-bottom: 1px solid var(--line); white-space: nowrap;
+  padding: 10px 12px; background: #F9FAFB; border-bottom: 1px solid var(--line); white-space: nowrap;
 }
 .st-wrap td { padding: 10px 12px; border-bottom: 1px solid #F1F3F6; }
 .st-wrap tr:last-child td { border-bottom: none; }
 .st-name { font-weight: 550; }
 .st-seg { display: flex; align-items: center; gap: 8px; }
-.st-bar { height: 5px; border-radius: 3px; background: #EEF2FF; overflow: hidden; width: 90px; flex: none; }
-.st-bar i { display: block; height: 100%; background: #4C6FFF; }
+.st-bar { height: 5px; border-radius: 3px; background: var(--accent-soft); overflow: hidden; width: 90px; flex: none; }
+.st-bar i { display: block; height: 100%; background: var(--accent); }
 
 /* 场景化取数 */
 .qform { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
@@ -818,8 +800,8 @@ a.src-a:hover { background: #F2F7FE; }
 .qres { margin-top: 16px; }
 .qres table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
 .qres th {
-  text-align: left; font-weight: 600; color: var(--mute); font-size: 11.5px;
-  padding: 9px 12px; border-bottom: 1px solid var(--line); background: #F8FAFC; white-space: nowrap;
+  text-align: left; font-weight: 600; color: var(--mute); font-size: 12px;
+  padding: 10px 12px; border-bottom: 1px solid var(--line); background: #F9FAFB; white-space: nowrap;
 }
 .qres td { padding: 10px 12px; border-bottom: 1px solid #F1F3F6; font-variant-numeric: tabular-nums; }
 
