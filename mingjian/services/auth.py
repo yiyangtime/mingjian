@@ -7,10 +7,12 @@
   · 角色由低到高：viewer（只读）< analyst（发起任务、写入）< admin（配置与用户管理）；
   · 首次启动没有用户时自动建 admin，初始口令取 MINGJIAN_ADMIN_PASSWORD，
     未配置则用内置默认值并在启动日志里提示尽快修改；
-  · 连续输错口令会短暂锁定，避免内网被顺手撞库。
+  · 连续输错口令会短暂锁定，避免内网被顺手撞库；
+  · 头像只收 PNG/JPEG/WebP 的 data URL 且限制体积，避免把库撑大。
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import os
@@ -34,6 +36,8 @@ COOKIE_NAME = "mj_session"
 _ITER = 120_000
 MAX_FAILS = 5
 FAIL_WINDOW = 300          # 秒；窗口内连续失败达到上限就暂时拒绝
+MAX_AVATAR_BYTES = 300_000
+_AVATAR_RE = re.compile(r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/]+={0,2})")
 _fails: dict[str, list[float]] = {}
 
 # 无需登录即可访问的接口：登录页要读会话状态，健康检查给探针用
@@ -94,6 +98,7 @@ def public_user(row: dict) -> dict:
         "id": row.get("id", ""),
         "username": row.get("username", ""),
         "name": row.get("name") or row.get("username", ""),
+        "avatar": row.get("avatar") or "",
         "role": role,
         "role_label": ROLE_LABELS.get(role, role),
         "enabled": bool(row.get("enabled", 1)),
@@ -111,6 +116,8 @@ def required_role(method: str, path: str) -> str | None:
     """按方法与路径给出最低角色；None 表示公开接口。"""
     if path in _PUBLIC_PATHS:
         return None
+    if path == "/api/auth/avatar":        # 本人换头像：只读也能改自己的
+        return "viewer"
     if path == "/api/users" or path.startswith("/api/users/") or path.startswith("/api/access/"):
         return "admin"
     if str(method or "").upper() in ("GET", "HEAD", "OPTIONS"):
@@ -207,6 +214,30 @@ def _clean_role(value: str) -> str:
     return role
 
 
+def _clean_avatar(value: str) -> str:
+    """校验 data URL：只收位图、大小受限、文件头与声明类型一致；空串表示清空。"""
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    m = _AVATAR_RE.fullmatch(raw)
+    if not m:
+        raise ValueError("头像需为 PNG / JPEG / WebP 的 data URL")
+    try:
+        data = base64.b64decode(m.group(2), validate=True)
+    except ValueError:
+        raise ValueError("头像编码不合法") from None
+    if len(data) > MAX_AVATAR_BYTES:
+        raise ValueError("头像不能超过 300 KB")
+    kind = m.group(1)
+    if kind == "png" and not data.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise ValueError("图片内容与格式不一致")
+    if kind == "jpeg" and not data.startswith(b"\xff\xd8\xff"):
+        raise ValueError("图片内容与格式不一致")
+    if kind == "webp" and not (data[:4] == b"RIFF" and data[8:12] == b"WEBP"):
+        raise ValueError("图片内容与格式不一致")
+    return raw
+
+
 def create_user(data: dict) -> dict:
     username = _clean_username(str(data.get("username") or ""))
     if store.get_user(username):
@@ -258,6 +289,15 @@ def save_user(data: dict, by_id: str = "") -> dict:
 
 def set_enabled(uid: str, enabled: bool, by_id: str = "") -> dict:
     return save_user({"id": uid, "enabled": enabled}, by_id=by_id)
+
+
+def set_avatar(uid: str, value: str) -> dict:
+    """本人更换头像；传空串恢复默认字母头像。"""
+    row = store.get_user_by_id(uid)
+    if not row:
+        raise ValueError("用户不存在")
+    store.update_user(uid, avatar=_clean_avatar(value))
+    return public_user(store.get_user_by_id(uid) or row)
 
 
 def delete_user(uid: str, by_id: str = "") -> None:

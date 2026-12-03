@@ -194,6 +194,7 @@ CREATE TABLE IF NOT EXISTS `users` (
   `id` VARCHAR(255) PRIMARY KEY,
   `username` VARCHAR(64) NOT NULL UNIQUE,
   `name` VARCHAR(255),
+  `avatar` TEXT,
   `role` VARCHAR(255) NOT NULL DEFAULT 'analyst',
   `password_hash` TEXT NOT NULL,
   `enabled` INT NOT NULL DEFAULT 1,

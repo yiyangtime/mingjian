@@ -67,6 +67,17 @@ def logout(request: Request):
     return resp
 
 
+@router.post("/api/auth/avatar")
+def set_avatar(request: Request, data: dict | None = Body(default=None)):
+    """本人更换头像；avatar 传空串恢复默认字母头像。"""
+    me = _current(request)
+    try:
+        user = authsvc.set_avatar(me["id"], str((data or {}).get("avatar") or ""))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "user": user}
+
+
 @router.get("/api/users")
 def list_users():
     return {"users": authsvc.list_users(),

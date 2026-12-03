@@ -5,8 +5,11 @@ import HelpDrawer from './HelpDrawer.vue'
 import NavIcon from './NavIcon.vue'
 import type { NavIconName } from './navIcons'
 import { api } from '../api'
-import { clearUser, session } from '../api/session'
+import { clearUser, session, setUser } from '../api/session'
+import type { SessionUser } from '../api/session'
 import { openHelp } from '../composables/help'
+import { toast } from '../composables/toast'
+import { fileToAvatar } from '../lib/avatar'
 
 defineProps<{
   badge?: string
@@ -29,6 +32,10 @@ const items: { to: string; label: string; icon: NavIconName }[] = [
 
 const path = computed(() => route.path)
 const user = computed(() => session.user.value)
+const initial = computed(() => (user.value?.name || user.value?.username || '?').slice(0, 1).toUpperCase())
+const menu = ref<HTMLDetailsElement | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
+const avatarBusy = ref(false)
 function isOn(to: string): boolean {
   return to === '/' ? path.value === '/' : path.value.startsWith(to)
 }
@@ -41,6 +48,29 @@ async function signOut(): Promise<void> {
   }
   clearUser()
   window.location.assign('/login')
+}
+
+function pickAvatar(): void {
+  fileInput.value?.click()
+}
+
+async function onAvatar(e: Event): Promise<void> {
+  const input = e.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''                     // 允许再次选择同一张图
+  if (!file) return
+  avatarBusy.value = true
+  try {
+    const avatar = await fileToAvatar(file)
+    const d = await api.post<{ user: SessionUser }>('/api/auth/avatar', { avatar })
+    setUser(d.user)
+    if (menu.value) menu.value.open = false
+    toast('头像已更新')
+  } catch (err) {
+    toast('头像更新失败：' + (err as Error).message)
+  } finally {
+    avatarBusy.value = false
+  }
 }
 
 /* 服务状态：只做一个轻量心跳，断开时给出明确提示，而不是让页面静默失败 */
@@ -90,14 +120,25 @@ onBeforeUnmount(() => {
         <span v-if="badge" class="badge gray" :title="badge">{{ badge }}</span>
         <span v-if="state" class="badge" :title="state">{{ state }}</span>
         <span v-if="task" class="task-id">{{ task }}</span>
-        <details v-if="user" class="user">
+        <details v-if="user" ref="menu" class="user">
           <summary :title="`${user.name}（${user.username}）`">
+            <span class="uavatar" aria-hidden="true">
+              <img v-if="user.avatar" :src="user.avatar" alt="">
+              <span v-else>{{ initial }}</span>
+            </span>
             <span class="uname">{{ user.name }}</span>
             <span class="urole">{{ user.role_label || user.role }}</span>
           </summary>
           <div class="umenu">
             <div class="uid">{{ user.username }}</div>
-            <button type="button" @click.prevent="signOut">退出登录</button>
+            <button type="button" :disabled="avatarBusy" @click.prevent="pickAvatar">
+              {{ avatarBusy ? '处理中…' : '更换头像' }}
+            </button>
+            <input
+              ref="fileInput" class="ufile" type="file"
+              accept="image/png,image/jpeg,image/webp" @change="onAvatar"
+            >
+            <button type="button" class="danger" @click.prevent="signOut">退出登录</button>
           </div>
         </details>
         <button class="help" type="button" title="使用说明" aria-label="使用说明" @click="openHelp">?</button>
@@ -179,6 +220,13 @@ onBeforeUnmount(() => {
 .user summary::-webkit-details-marker { display: none; }
 .user summary::after { content: "▾"; font-size: 9px; color: var(--mute); }
 .user[open] summary { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.uavatar {
+  width: 24px; height: 24px; border-radius: 50%; overflow: hidden;
+  display: inline-grid; place-items: center; flex: 0 0 auto;
+  background: var(--accent-soft); color: var(--accent);
+  font-size: 11.5px; font-weight: 600;
+}
+.uavatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .uname {
   max-width: 120px; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; font-weight: 500;
@@ -194,11 +242,14 @@ onBeforeUnmount(() => {
   padding: 8px; display: flex; flex-direction: column; gap: 4px;
 }
 .uid { font-size: 11px; color: var(--mute); padding: 4px 8px; font-family: var(--mono); }
+.ufile { display: none; }
 .umenu button {
   border: none; background: transparent; text-align: left; cursor: pointer;
   padding: 8px; border-radius: 7px; font-size: 12.5px; color: var(--sub);
 }
-.umenu button:hover { background: var(--err-soft); color: var(--err); }
+.umenu button:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
+.umenu button.danger:hover:not(:disabled) { background: var(--err-soft); color: var(--err); }
+.umenu button:disabled { color: var(--mute); cursor: default; }
 .nav {
   display: flex; gap: 2px; justify-self: center; max-width: 100%;
   padding: 4px; border-radius: 14px;

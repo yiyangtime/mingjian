@@ -106,7 +106,8 @@ mingjian serve
 
 默认开启登录与权限：首次启动会自动创建管理员 `admin`（初始口令取 `MINGJIAN_ADMIN_PASSWORD`，
 未配置时见服务启动日志），角色分只读 / 分析师 / 管理员；未登录统一跳转 `/login`，
-内网演示或纯本机使用可用 `MINGJIAN_AUTH=0` 关闭。
+内网演示或纯本机使用可用 `MINGJIAN_AUTH=0` 关闭。登录后可在页头用户菜单上传头像
+（浏览器本地裁成 128×128，单张原图 ≤5 MB）。
 
 公司搜索按「工商登记 → 证券主体库 → 本地档案 → 资讯线索」合并去重，最后仍保留一条
 「按输入名称建档」。工商登记要接一套正式接口（天眼查、企查查、爱企查、启信宝或
@@ -231,7 +232,7 @@ Telegram / 通用 Webhook 五类渠道可同时启用多个，运行结束自动
 ```bash
 python -m pip install -e ".[dev]"
 ruff check .
-python tools/selftest_all.py        # 88 项断言：PDF / 抽取 / 归因 / 矩阵 / 政策 / 调度 / 补跑 / 落库 / 官网 / 方言 / 推送 / TLS / 限速 / 研究任务 / 离线优化 / 采集快照与深度重放 / 多进程租约 / 记忆扩展 / 等待补料 / Word 导出 / xlsx 导入 / 登录与权限
+python tools/selftest_all.py        # 88 项断言：PDF / 抽取 / 归因 / 矩阵 / 政策 / 调度 / 补跑 / 落库 / 官网 / 方言 / 推送 / TLS / 限速 / 研究任务 / 离线优化 / 采集快照与深度重放 / 多进程租约 / 记忆扩展 / 等待补料 / Word 导出 / xlsx 导入 / 登录与权限 / 头像校验
 python tools/selftest_arch.py       # 分层边界、路由唯一性、前端隔离、视图体积棘轮
 python -m mingjian db --counts      # 当前数据库、版本与各表行数
 cd web && npm ci && npm run build   # vue-tsc 类型检查 + 构建

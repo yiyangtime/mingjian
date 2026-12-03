@@ -204,6 +204,7 @@ CREATE TABLE IF NOT EXISTS users (
   id TEXT PRIMARY KEY,
   username TEXT NOT NULL UNIQUE,
   name TEXT,
+  avatar TEXT,
   role TEXT NOT NULL DEFAULT 'analyst',
   password_hash TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1,

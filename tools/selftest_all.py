@@ -3798,6 +3798,7 @@ def _xlsx_import():
 
 @case("登录与会话：口令摘要、令牌过期、角色门槛与管理员保护")
 def _auth_users():
+    import base64
     import shutil
     import tempfile
 
@@ -3824,6 +3825,7 @@ def _auth_users():
         assert auth.required_role("POST", "/api/runs") == "analyst"
         assert auth.required_role("GET", "/api/access/llm/config") == "admin"
         assert auth.required_role("POST", "/api/users") == "admin"
+        assert auth.required_role("POST", "/api/auth/avatar") == "viewer"
         assert auth.required_role("GET", "/api/governance/health") is None
         assert auth.required_role("POST", "/api/auth/login") is None
         assert not auth.role_at_least("viewer", "analyst")
@@ -3841,6 +3843,33 @@ def _auth_users():
         out = auth.login("viewer1", "View123456", "pytest")
         me = auth.resolve(out["token"])
         assert me and me["role"] == "viewer" and me["name"] == "只读同事", me
+
+        # 头像：只收位图 data URL，限体积、校验文件头；空串可清空
+        png = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"
+               "AAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+        got = auth.set_avatar(viewer["id"], png)
+        assert got["avatar"] == png
+        assert auth.resolve(out["token"])["avatar"] == png
+        assert any(u["avatar"] == png for u in auth.list_users())
+        for bad in ("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+                    "data:image/png;base64,bm90LWEtcG5n",
+                    "data:image/png;base64,!!!"):
+            try:
+                auth.set_avatar(viewer["id"], bad)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("非法头像不应写入：" + bad[:24])
+        huge = "data:image/png;base64," + base64.b64encode(
+            b"\x89PNG\r\n\x1a\n" + b"0" * auth.MAX_AVATAR_BYTES).decode()
+        try:
+            auth.set_avatar(viewer["id"], huge)
+        except ValueError as e:
+            assert "300 KB" in str(e), e
+        else:
+            raise AssertionError("超大头像不应写入")
+        assert auth.set_avatar(viewer["id"], "")["avatar"] == ""
+
         assert auth.resolve("") is None and auth.resolve("not-a-token") is None
 
         # 退出只废当前令牌；过期会话直接拒绝并清掉

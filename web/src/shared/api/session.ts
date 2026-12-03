@@ -10,6 +10,7 @@ export interface SessionUser {
   id: string
   username: string
   name: string
+  avatar?: string
   role: 'viewer' | 'analyst' | 'admin'
   role_label?: string
   enabled?: boolean

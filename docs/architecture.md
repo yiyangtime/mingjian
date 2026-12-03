@@ -148,6 +148,7 @@ web/                         前端工程
 
 ```text
 公开接口   /api/auth/login | logout | me、/api/governance/health（探针用）
+本人操作   POST /api/auth/avatar → 已登录（含 viewer）
 读操作     GET / HEAD / OPTIONS → viewer
 写操作     POST / PUT / DELETE → analyst
 管理接口   /api/users*、/api/access/* → admin
@@ -198,7 +199,7 @@ web/                         前端工程
 | `research_tasks` | 研究任务与逐步留痕 | 模板固定；步骤输出 JSON，支持取消与续跑；`source=schedule` 标记定时来源 |
 | `memory` | 跨运行记忆（摘要 + 引用） | 只存摘要，不替代 `facts` |
 | `settings` | 运行期配置（模型接入、工商数据源） | 键唯一，值为 JSON 原文 |
-| `users` | 登录账号（用户名 / 展示名 / 角色 / 口令摘要 / 启停） | `username` 唯一；口令只存 PBKDF2 摘要 |
+| `users` | 登录账号（用户名 / 展示名 / 头像 / 角色 / 口令摘要 / 启停） | `username` 唯一；口令只存 PBKDF2 摘要；头像存 data URL，服务端限 300 KB |
 | `sessions` | 登录会话 | 只存令牌 SHA-256；`expires_at` 过期后按未登录处理 |
 
 运行期默认连本地 SQLite，也可通过 `db_url` 切到 PostgreSQL / MySQL，业务代码只写一种

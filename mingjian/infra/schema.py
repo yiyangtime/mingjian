@@ -265,6 +265,7 @@ TABLES: tuple[Table, ...] = (
             Col("id", pk=True),                     # U + 12 位十六进制
             Col("username", length=64, notnull=True, unique=True),
             Col("name"),                              # 展示名，审计里记这个
+            Col("avatar", "text"),                    # 头像 data URL（PNG/JPEG/WebP，≤300KB）
             Col("role", notnull=True, default="'analyst'"),   # viewer / analyst / admin
             Col("password_hash", "text", notnull=True),
             Col("enabled", "int", notnull=True, default="1"),

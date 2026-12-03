@@ -10,6 +10,7 @@ interface User {
   id: string
   username: string
   name: string
+  avatar: string
   role: string
   role_label: string
   enabled: boolean
@@ -133,7 +134,7 @@ onMounted(load)
     <header class="uhead">
       <div>
         <div class="utitle">用户与权限</div>
-        <div class="usub">只读可查看全部工作台；分析师可发起任务与写入；管理员额外管理配置与账号。</div>
+        <div class="usub">只读可查看全部工作台；分析师可发起任务与写入；管理员额外管理配置与账号。头像由本人在页头用户菜单更换。</div>
       </div>
       <button class="btn btn-primary btn-sm" @click="addUser">新增用户</button>
     </header>
@@ -147,7 +148,13 @@ onMounted(load)
       </div>
       <div v-for="u in users" :key="u.id" class="urow" :class="{ off: !u.enabled }">
         <span class="uname" :title="u.username">{{ u.username }}</span>
-        <span class="unick" :title="u.name">{{ u.name }}</span>
+        <span class="unick" :title="u.name">
+          <span class="uava" aria-hidden="true">
+            <img v-if="u.avatar" :src="u.avatar" alt="">
+            <template v-else>{{ (u.name || u.username).slice(0, 1).toUpperCase() }}</template>
+          </span>
+          <span class="unick-t">{{ u.name }}</span>
+        </span>
         <span><i class="role" :data-role="u.role">{{ u.role_label }}</i></span>
         <span class="ustate">{{ u.enabled ? '启用' : '停用' }}</span>
         <span class="ulast">{{ u.last_login_at || '—' }}</span>
@@ -225,7 +232,15 @@ onMounted(load)
 .urow-head { background: #F8FAFD; color: var(--mute); font-size: 11.5px; font-weight: 500; }
 .urow.off { opacity: .62; }
 .uname { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
-.unick, .ulast { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.unick { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.unick-t, .ulast { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.uava {
+  width: 22px; height: 22px; border-radius: 50%; overflow: hidden;
+  display: inline-grid; place-items: center; flex: 0 0 auto;
+  background: var(--accent-soft); color: var(--accent);
+  font-size: 10.5px; font-weight: 600;
+}
+.uava img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .ulast { color: var(--mute); font-size: 11.5px; }
 .role {
   display: inline-block; font-style: normal; font-size: 11px; padding: 2px 8px;
