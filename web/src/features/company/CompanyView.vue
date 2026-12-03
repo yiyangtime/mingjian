@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppHeader from '../../shared/components/AppHeader.vue'
 import SlideDrawer from '../../shared/components/SlideDrawer.vue'
+import InputSupply from './components/InputSupply.vue'
 import JudgmentTrail from './components/JudgmentTrail.vue'
 import { api } from '../../shared/api'
 import { toast } from '../../shared/composables/toast'
@@ -52,6 +53,7 @@ const lastId = ref('')
 const cancelable = ref(false)
 const resumable = ref(false)
 const cancelBusy = ref(false)
+const needInput = ref(false)
 const failedState = ref(false)
 const failMsg = ref('')
 const runCompany = ref('')
@@ -183,6 +185,7 @@ function startPoll(id: string, since = 0): void {
   lastId.value = id
   cancelable.value = true
   resumable.value = false
+  needInput.value = false
   polling.start(id, {
     onEvent: applyEvent,
     onTick: (d) => {
@@ -207,6 +210,7 @@ function startPoll(id: string, since = 0): void {
       resumable.value = d.resumable
       cancelled(d.error || '已取消')
     },
+    onInput: markNeedInput,
     onError: (err) => {
       cancelable.value = false
       fail(err.message)
@@ -231,6 +235,7 @@ async function start(): Promise<void> {
   stateText.value = '运行中'
   progressVisible.value = true
   resumable.value = false
+  needInput.value = false
   steps.value = []
   logs.value = []
   logFollow.value = true
@@ -262,6 +267,7 @@ function syncUrl(id: string): void {
 function fail(msg: string): void {
   stopElapsed()
   failedState.value = true
+  needInput.value = false
   failMsg.value = msg
   running.value = false
   stateText.value = '失败'
@@ -272,6 +278,7 @@ function fail(msg: string): void {
 function cancelled(msg: string): void {
   stopElapsed()
   failedState.value = true
+  needInput.value = false
   failMsg.value = msg || '已取消'
   running.value = false
   stateText.value = '已取消'
@@ -281,6 +288,7 @@ function cancelled(msg: string): void {
 function finish(res: RunResult, scroll = true): void {
   stopElapsed()
   failedState.value = false
+  needInput.value = false
   failMsg.value = ''
   result.value = res
   reportOnly.value = false
@@ -323,6 +331,7 @@ async function cancel(): Promise<void> {
 async function resume(): Promise<void> {
   if (!lastId.value) return
   resumable.value = false
+  needInput.value = false
   failedState.value = false
   failMsg.value = ''
   stateText.value = '续跑中'
@@ -340,6 +349,25 @@ async function resume(): Promise<void> {
     running.value = false
     stopElapsed()
   }
+}
+
+/* ---------- 等待补料 ---------- */
+function markNeedInput(d: RunPoll): void {
+  stopElapsed()
+  cancelable.value = d.cancelable
+  needInput.value = true
+  running.value = false
+  stateText.value = '等待补料'
+  addLog('自动采集未取得材料：可补充链接，或直接无材料继续', 'warn')
+  toast('自动采集未取得材料，等待补充链接')
+}
+
+function onSupplied(): void {
+  needInput.value = false
+  running.value = true
+  stateText.value = '续跑中'
+  startElapsed()
+  startPoll(lastId.value)
 }
 
 const stepRows = computed(() => STEPS.map((nm, i) => {
@@ -409,9 +437,10 @@ const quality = computed(() => {
   const full = docs.filter((d) => d.evidence_level === 'full').length
   const ann = docs.filter((d) => d.kind === 'announcement').length
   const news = docs.filter((d) => d.kind === 'news').length
+  const manual = docs.filter((d) => d.kind === 'manual').length
   const ch = res.changes || { has_baseline: false, baseline_count: 0 }
   const rows = [
-    { k: '材料总数', v: `${docs.length} 份`, note: `公告 ${ann} 份，资讯 ${news} 份` },
+    { k: '材料总数', v: `${docs.length} 份`, note: `公告 ${ann} 份，资讯 ${news} 份${manual ? `，人工补充 ${manual} 份` : ''}` },
     { k: '取得全文', v: `${full} 份`, note: full ? '已解析正文，证据句可回链原文' : '本次未取得正文，全部为摘要/标题级' },
     { k: '事实总数', v: `${fs.length} 条`, note: '全部绑定来源文档' },
     { k: '可回溯', v: `${fs.filter((f) => f.doc_id).length}/${fs.length}`, note: '无来源的事实不入库' },
@@ -548,6 +577,14 @@ async function openHist(id: string): Promise<void> {
       failedState.value = false
       startElapsed()
       startPoll(id, d.next || 0)
+      return
+    }
+    if (d.status === 'waiting_input') {
+      needInput.value = true
+      cancelable.value = d.cancelable
+      running.value = false
+      failedState.value = false
+      stateText.value = '等待补料'
       return
     }
     // failed / cancelled：恢复执行过程，给出续跑入口
@@ -835,11 +872,11 @@ onMounted(() => {
         <h3>执行过程</h3>
         <span
           class="run-st"
-          :class="running ? 'run' : failedState ? (stateText === '已取消' ? 'warn' : 'err') : 'ok'"
+          :class="running ? 'run' : needInput ? 'warn' : failedState ? (stateText === '已取消' ? 'warn' : 'err') : 'ok'"
         >{{ stateText }}</span>
         <span class="note">{{ lastId }}</span>
         <button v-if="cancelable" class="btn btn-ghost btn-sm" :disabled="cancelBusy" @click="cancel">取消</button>
-        <button v-if="resumable" class="btn btn-ghost btn-sm" @click="resume">从断点续跑</button>
+        <button v-if="resumable && !needInput" class="btn btn-ghost btn-sm" @click="resume">从断点续跑</button>
       </div>
       <div class="prog">
         <div class="prog-bar"><i :style="{ width: stepProgress.pct + '%' }"></i></div>
@@ -854,6 +891,7 @@ onMounted(() => {
           <button v-if="resumable" class="btn btn-sm" @click="resume">从断点续跑</button>
         </div>
       </div>
+      <InputSupply v-if="needInput" :run-id="lastId" @submitted="onSupplied" @skip="resume" />
       <div class="steps">
         <div v-for="s in stepRows" :key="s.nm" class="st" :class="s.st">
           <div class="dot">{{ s.mark }}</div>

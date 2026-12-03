@@ -90,12 +90,12 @@ web/                         前端工程
   → api/routes/runs.py 建作业（runs 表，status=running）
   → runtime/jobs.py 入队，线程池执行
   → runtime/pipeline.py 七步：
-      1 实体解析   infra/sources/cninfo.py + eastmoney.py → entities 表
+      1 实体解析   infra/sources/cninfo.py + eastmoney.py → entities 表 → 检查点 1
       2 多源采集   公告列表 + 资讯检索（检索词版本固定、逐路召回与被拒条目留痕；
-                    东财失败时回退百度资讯首屏） → 检查点 1
-      3 正文解析   PDF（文本层 / 表格 / OCR 兜底）与 HTML 正文 → 检查点 2（按文档记录 evidence_level）
-      4 事实抽取   services/extract.py → 检查点 3（confidence 计算与合并）
-     （第 4 步结束存检查点 4）
+                    东财失败时回退百度资讯首屏） → 检查点 2；零材料转 waiting_input，
+                    补链接（kind=manual）后从第 3 步继续
+      3 正文解析   PDF（文本层 / 表格 / OCR 兜底）与 HTML 正文（按文档记录 evidence_level） → 检查点 3
+      4 事实抽取   services/extract.py（confidence 计算与合并） → 检查点 4
       5 变化比对   services/diff.py 对 snapshots 上一份快照
       6 报告成稿   services/report.py（可选模型只润色判断段；拦截则整批回退，
                     判断前后版本写入 runs.judgments 与 output/judgments_<run_id>.json）
@@ -104,6 +104,8 @@ web/                         前端工程
 ```
 
 失败与取消发生在步骤边界；续跑从最近的检查点恢复，第 5–7 步重算。
+采集零材料时运行停在 `waiting_input`（等待补料），页面提交链接或「无材料继续」都走
+同一套续跑流程：前者从第 3 步抓正文，后者直接成稿并在缺口清单说明。
 
 ### 研究任务
 
@@ -161,7 +163,7 @@ web/                         前端工程
 | `entities` | 实体解析结果（key / 代码 / 全称 / 行业 / 注册地） | `key` 唯一 |
 | `companies` | 工商登记缓存（信用代码 / 法人 / 注册资本 / 经营状态 / 经营范围 / 官网） | `key` 唯一；接口按次计费，查过就留档 |
 | `subjects` | 非上市主体自述档案 | `key` 唯一，JSON 全字段 |
-| `runs` | 每次运行的状态与统计 | 状态机 running / done / failed / cancelled |
+| `runs` | 每次运行的状态与统计 | 状态机 queued / running / waiting_input / done / failed / cancelled |
 | `documents` | 采集到的原文（公告 / 资讯 / 网页） | 证据等级 full / snippet / title |
 | `facts` | 抽取后的事实 | 必须带 `doc_id`；`confidence` 由规则计算 |
 | `snapshots` | 每次运行的事实全量快照 | 变化比对与竞品复用的基础 |

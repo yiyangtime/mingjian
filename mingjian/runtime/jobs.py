@@ -249,6 +249,14 @@ def _worker(job: dict, cfg, resume: bool = False) -> None:
         _job_push(job, {"type": "log", "level": "warn", "msg": "已按用户请求停止，可从断点续跑",
                         "ts": time.strftime("%H:%M:%S")})
         LOG.info("任务已取消 run=%s company=%s", job.get("id"), job.get("company"))
+    except pipeline.NeedInput:
+        # 采集零材料：停在等待补充，不记失败；补料或直接续跑都走 resume 路径
+        job["status"] = "waiting_input"
+        job["error"] = None
+        _job_push(job, {"type": "need_input",
+                        "msg": "自动检索未取得材料：可补充链接，或直接无材料继续",
+                        "ts": time.strftime("%H:%M:%S")})
+        LOG.info("等待补充材料 run=%s company=%s", job.get("id"), job.get("company"))
     except Exception as e:
         job["status"] = "failed"
         job["error"] = f"{type(e).__name__}: {e}"

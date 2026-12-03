@@ -133,7 +133,7 @@ export interface RunResult {
   self?: { company: string } | null
 }
 
-export type RunStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled'
+export type RunStatus = 'queued' | 'running' | 'waiting_input' | 'done' | 'failed' | 'cancelled'
 
 export interface StepState {
   idx: number
@@ -167,6 +167,7 @@ export interface RunPoll {
   error: string | null
   cancelable: boolean
   resumable: boolean
+  need_input: boolean
 }
 
 export interface RunSummary {

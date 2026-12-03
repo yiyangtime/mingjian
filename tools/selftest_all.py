@@ -1330,6 +1330,121 @@ def _memory_expand():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
+@case("等待补料：零材料转 waiting_input，补链接抓正文续跑；无材料可直接续跑")
+def _waiting_input():
+    import shutil
+    import tempfile
+
+    from mingjian.core import net
+    from mingjian.runtime import pipeline
+
+    tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_wait_"))
+    old_path, old_url, old_conn = store.DB_PATH, store.DB_URL, getattr(
+        store._local, "conn", None)
+    old_out = pipeline.OUT_DIR
+    old_fns = (pipeline.cninfo.resolve, pipeline.cninfo.announcements,
+               pipeline.eastmoney.profile, pipeline.eastmoney.quote,
+               pipeline.eastmoney.news_bundle, net.fetch)
+    store.DB_PATH = tmpdir / "t.db"
+    store.DB_URL = ""
+    store._local.conn = None
+    pipeline.OUT_DIR = tmpdir          # 报告与采集留痕写到临时目录
+
+    class _Resp:
+        def __init__(self, text: str):
+            self.text = text
+            self.content = text.encode("utf-8")
+            self.status = 200
+
+    html = (
+        "<html><head><title>示例公司宣布扩产 30%</title></head><body><article>"
+        "<p>示例公司发布公告，拟投资 10 亿元扩建产线，新增产能 30%，预计明年投产。</p>"
+        + "".join(
+            f"<p>补充说明第{i}条：本次扩产面向新能源市场，达产后年产值约 {20 + i} 亿元，"
+            "项目建设周期约两年。</p>" for i in range(1, 7))
+        + "</article></body></html>"
+    )
+    try:
+        store.init()
+        pipeline.cninfo.resolve = lambda name: None
+        pipeline.cninfo.announcements = lambda *a, **k: []
+        pipeline.eastmoney.profile = lambda *a, **k: {}
+        pipeline.eastmoney.quote = lambda *a, **k: {}
+        pipeline.eastmoney.news_bundle = lambda *a, **k: []
+        net.fetch = lambda *a, **k: _Resp(html)
+
+        # 1) 自动采集零材料：进入等待补料，检查点停在第 2 步，不产出报告
+        rid = "RWAIT-0001"
+        try:
+            pipeline.run("示例公司", run_id=rid)
+            raise AssertionError("零材料应停在等待补料")
+        except pipeline.NeedInput:
+            pass
+        run = store.get_run(rid)
+        assert run and run["status"] == "waiting_input", run
+        cp = store.last_checkpoint(rid)
+        assert cp and cp["step"] == 2, cp
+        assert not list(tmpdir.glob(f"*{rid}.md")), "等待补料不应产出报告"
+
+        # 2) 补一条链接：落成 manual 材料，续跑从第 3 步抓正文并抽到事实
+        store.add_documents([{
+            "id": "D" + pipeline._hash("https://example.com/a", 10),
+            "run_id": rid, "entity_key": run.get("entity_key") or "",
+            "kind": "manual", "title": "https://example.com/a",
+            "url": "https://example.com/a", "source": "人工补充",
+            "published_at": "", "fetched_at": "2026-12-03 10:00:00",
+            "evidence_level": "title",
+        }])
+        res = pipeline.run("示例公司", run_id=rid, resume=True)
+        assert store.get_run(rid)["status"] == "done"
+        assert res["docs"] and res["docs"][0]["evidence_level"] == "full", res["docs"]
+        assert "扩产" in res["docs"][0]["title"], res["docs"][0]
+        assert res["facts"], "补料正文应抽到事实"
+        assert res["stats"]["manual"] == 1, res["stats"]
+
+        # 3) 等待补料时直接续跑：无材料也成稿，事实为空但状态为完成
+        rid2 = "RWAIT-0002"
+        try:
+            pipeline.run("示例公司", run_id=rid2)
+            raise AssertionError("零材料应停在等待补料")
+        except pipeline.NeedInput:
+            pass
+        assert store.get_run(rid2)["status"] == "waiting_input"
+        res2 = pipeline.run("示例公司", run_id=rid2, resume=True)
+        assert store.get_run(rid2)["status"] == "done"
+        assert res2["facts"] == [] and res2["docs"] == [], res2
+
+        # 4) jobs 层：NeedInput 落成 waiting_input，不记失败，事件带 need_input
+        from mingjian.runtime import jobs
+
+        def boom(*a, **k):
+            raise pipeline.NeedInput("零材料")
+
+        old_run = jobs.pipeline.run
+        jobs.pipeline.run = boom
+        try:
+            job = {"id": "RWAIT-JOB", "company": "示例公司", "kind": "run",
+                   "status": "queued", "steps": {}, "events": [], "result": None,
+                   "error": None, "seq": 0}
+            jobs._worker(job, CFG)
+            assert job["status"] == "waiting_input" and job["error"] is None, job
+            assert any(e.get("type") ==
+                       "need_input" for e in job["events"]), job["events"]
+        finally:
+            jobs.pipeline.run = old_run
+    finally:
+        (pipeline.cninfo.resolve, pipeline.cninfo.announcements,
+         pipeline.eastmoney.profile, pipeline.eastmoney.quote,
+         pipeline.eastmoney.news_bundle, net.fetch) = old_fns
+        pipeline.OUT_DIR = old_out
+        if getattr(store._local, "conn", None) is not None:
+            store._local.conn.close()
+        store._local.conn = old_conn
+        store.DB_PATH = old_path
+        store.DB_URL = old_url
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 @case("记忆沉淀：从运行事实生成带引用的记忆")
 def _memory_harvest():
     import shutil

@@ -92,14 +92,14 @@ export function fmtBytes(n?: number): string {
 
 export function statusLabel(s: string): string {
   const m: Record<string, string> = {
-    queued: '排队中', running: '运行中', done: '已完成', failed: '失败', cancelled: '已取消',
+    queued: '排队中', running: '运行中', waiting_input: '等待补料', done: '已完成', failed: '失败', cancelled: '已取消',
   }
   return m[s] || s || '—'
 }
 
 export function statusCls(s: string): string {
   const m: Record<string, string> = {
-    queued: 'queue', running: 'run', done: 'ok', failed: 'err', cancelled: 'warn',
+    queued: 'queue', running: 'run', waiting_input: 'warn', done: 'ok', failed: 'err', cancelled: 'warn',
   }
   return m[s] || 'mute'
 }

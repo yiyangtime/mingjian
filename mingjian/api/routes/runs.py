@@ -1,8 +1,11 @@
-"""企业洞察运行路由：发起、轮询、取消、续跑、历史、报告、事实表与推送。"""
+"""企业洞察运行路由：发起、轮询、取消、补料与续跑、历史、报告、事实表与推送。"""
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import threading
+import time
 
 from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import Response
@@ -61,8 +64,9 @@ def get_run(rid: str, since: int = 0):
         "run_id": rid, "status": status, "company": company, "kind": kind,
         "steps": steps, "events": events, "next": next_seq,
         "result": result, "error": error,
-        "cancelable": status in ("queued", "running"),
-        "resumable": kind == "run" and status in ("failed", "cancelled"),
+        "cancelable": status in ("queued", "running", "waiting_input"),
+        "resumable": kind == "run" and status in ("failed", "cancelled", "waiting_input"),
+        "need_input": status == "waiting_input",
     }
 
 
@@ -164,6 +168,18 @@ def start_run(data: dict | None = Body(default=None)):
 
 @router.post("/api/company/run/{rid}/cancel")
 def cancel_run(rid: str):
+    run = store.get_run(rid) or {}
+    if run.get("status") == "waiting_input":
+        # 等待补料没有在跑的线程：直接把状态落成取消，不需要信号
+        with jobs._LOCK:
+            job = jobs._JOBS.get(rid)
+            if job:
+                job["status"] = "cancelled"
+                job["error"] = "用户取消"
+        store.finish_run(rid, "cancelled", {}, "用户取消")
+        store.add_audit(run.get("entity_key") or "", rid, "cancel", rid,
+                        reason="等待补料阶段取消", actor="业务用户")
+        return {"ok": True, "run_id": rid, "note": "已取消等待中的运行"}
     with jobs._LOCK:
         job = jobs._JOBS.get(rid)
         active = bool(job and job.get("status") in ("queued", "running"))
@@ -194,8 +210,8 @@ def resume_run(rid: str):
     status = (run or {}).get("status") or (job or {}).get("status") or ""
     if not company:
         raise HTTPException(404, "找不到该运行")
-    if status not in ("failed", "cancelled"):
-        raise HTTPException(400, "只有失败或已取消的运行可以续跑")
+    if status not in ("failed", "cancelled", "waiting_input"):
+        raise HTTPException(400, "只有失败、已取消或等待补料的运行可以续跑")
     try:
         params = json.loads((run or {}).get("params") or "{}")
     except Exception:
@@ -210,8 +226,71 @@ def resume_run(rid: str):
     threading.Thread(target=jobs._worker,
                      args=(job, jobs._cfg_from_params(params)),
                      kwargs={"resume": True}, daemon=True).start()
-    store.add_audit("", rid, "resume", company,
-                    reason=(f"从第 {cp['step']} 步检查点续跑" if cp else "无检查点，从头重跑"),
-                    actor="业务用户")
+    if status == "waiting_input":
+        reason = "未补充材料，直接续跑（报告列出数据缺口）"
+    else:
+        reason = f"从第 {cp['step']} 步检查点续跑" if cp else "无检查点，从头重跑"
+    store.add_audit("", rid, "resume", company, reason=reason, actor="业务用户")
     return {"run_id": rid, "status": "queued",
             "from_step": (cp or {}).get("step", 0)}
+
+
+@router.post("/api/company/run/{rid}/input")
+def supply_input(rid: str, data: dict | None = Body(default=None)):
+    """等待补料时提交链接：落成 manual 材料，抓正文后从第 3 步继续。"""
+    data = data or {}
+    raw = data.get("urls") or []
+    if isinstance(raw, str):
+        raw = raw.splitlines()
+    urls: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        u = str(item or "").strip()
+        if not u or u in seen:
+            continue
+        if not re.match(r"^https?://", u, re.I):
+            raise HTTPException(400, f"只支持 http/https 链接：{u[:60]}")
+        seen.add(u)
+        urls.append(u)
+    urls = urls[:20]
+    if not urls:
+        raise HTTPException(400, "请至少提供一条有效链接")
+    run = store.get_run(rid) or {}
+    if not run:
+        raise HTTPException(404, "找不到该运行")
+    if run.get("status") != "waiting_input":
+        raise HTTPException(409, "该运行不在等待补充材料状态")
+    with jobs._LOCK:
+        job = jobs._JOBS.get(rid)
+        busy = bool(job and job.get("status") in ("queued", "running"))
+    if busy or store.lease_alive("run", rid):
+        raise HTTPException(409, "该运行仍在执行中，请稍后")
+    note = str(data.get("note") or "").strip()[:80]
+    fetched_at = time.strftime("%Y-%m-%d %H:%M:%S")
+    docs = []
+    for u in urls:
+        title = note or u
+        if not note and u.lower().endswith(".pdf"):
+            title = u.rsplit("/", 1)[-1][:200] or u
+        docs.append({
+            "id": "D" + hashlib.md5(u.encode("utf-8", "ignore")).hexdigest()[:10],
+            "run_id": rid, "entity_key": run.get("entity_key") or "",
+            "kind": "manual", "title": title, "url": u,
+            "source": "人工补充", "published_at": "",
+            "fetched_at": fetched_at, "evidence_level": "title",
+        })
+    store.add_documents(docs)
+    store.add_audit(run.get("entity_key") or "", rid, "supply_input", str(len(docs)),
+                    reason=f"补充链接 {len(docs)} 条并继续", actor="业务用户")
+    try:
+        params = json.loads(run.get("params") or "{}")
+    except Exception:
+        params = {}
+    job = jobs._new_job(rid, run.get("company") or "")
+    jobs.attach_run(rid)
+    with jobs._LOCK:
+        jobs._JOBS[rid] = job
+    threading.Thread(target=jobs._worker,
+                     args=(job, jobs._cfg_from_params(params)),
+                     kwargs={"resume": True}, daemon=True).start()
+    return {"run_id": rid, "status": "queued", "added": len(docs), "from_step": 2}

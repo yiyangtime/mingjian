@@ -37,6 +37,14 @@ class Cancelled(RuntimeError):
     """用户主动取消。单独一类异常，状态记 cancelled，不与失败混在一起。"""
 
 
+class NeedInput(RuntimeError):
+    """自动采集未取得任何材料：停在等待人工补充链接，补充后从第 3 步继续。
+
+    外部网页可访问性是本项目的第一大不确定性；把「等待人工补料」做成
+    一等状态，而不是让运行直接失败或产出空报告。
+    """
+
+
 class Pipeline:
     def __init__(self, company: str, cfg=None, on_event=None, run_id: str | None = None,
                  resume: bool = False, cancel_check=None):
@@ -122,6 +130,11 @@ class Pipeline:
             self.stats["elapsed_sec"] = round(time.time() - t0, 1)
             self._log(str(e), "warn")
             store.finish_run(self.run_id, "cancelled", self.stats, str(e))
+            raise
+        except NeedInput as e:
+            self.stats["elapsed_sec"] = round(time.time() - t0, 1)
+            self._log(f"{e}；补充链接后从第 3 步继续", "warn")
+            store.finish_run(self.run_id, "waiting_input", self.stats, str(e))
             raise
         except Exception as e:
             self.stats["elapsed_sec"] = round(time.time() - t0, 1)
@@ -337,6 +350,8 @@ class Pipeline:
         store.add_documents(self.docs)
         self._save_cp(2)
         self._step(2, "多源采集", "done", f"公告 {len(anns)} · 资讯 {len(news)}")
+        if not self.docs:
+            raise NeedInput("自动检索未取得任何材料")
 
     def _record_collect(self, trace: dict) -> None:
         """采集留痕：统计进 runs.stats，被拒条目落到 output/collect/<run_id>.jsonl。
@@ -436,9 +451,13 @@ class Pipeline:
         routine_anns = [
             d for d in anns if EX.ROUTINE.search(d.get("title", ""))]
         anns = info_anns + routine_anns
+        # 人工补充的链接排最前：它们是自动采集失败后唯一的材料来源，不占预算竞争
+        manual = [d for d in self.docs if d["kind"]
+                  == "manual" and d.get("url")][:budget]
         news = [d for d in self.docs if d["kind"] == "news" and d.get("url")]
         n_ann = min(len(anns), max(2, int(budget * 0.6)))
-        targets = anns[:n_ann] + news[:max(0, budget - n_ann)]
+        targets = manual + anns[:n_ann] + \
+            news[:max(0, budget - n_ann - len(manual))]
 
         ok, failed, image_pdf = 0, 0, 0
         pdf_fallback = {"ocr": 0, "table": 0}
@@ -458,7 +477,11 @@ class Pipeline:
                 return "image_pdf", ""
             from ..core import net
             html = net.fetch(url, timeout=20).text
-            body = extract_main(html, page_title(html))
+            title = page_title(html)
+            if d.get("kind") == "manual" and title:
+                # 补料时只知道链接，抓到页面后用真实标题替换占位标题
+                d["title"] = clip(title, 200)
+            body = extract_main(html, title)
             if cjk_count(body) >= 150:
                 return "full", body
             return "fail", ""
@@ -625,6 +648,7 @@ class Pipeline:
             "docs": len(self.docs),
             "announcements": sum(1 for d in self.docs if d["kind"] == "announcement"),
             "news": sum(1 for d in self.docs if d["kind"] == "news"),
+            "manual": sum(1 for d in self.docs if d["kind"] == "manual"),
             "full_text": sum(1 for d in self.docs if d.get("evidence_level") == "full"),
             "facts": len(self.facts),
             "high_conf": sum(1 for f in self.facts if f["confidence"] >= 0.85),
