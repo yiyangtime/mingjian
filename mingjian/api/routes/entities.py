@@ -6,6 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import APIRouter, Body, HTTPException
 
+from ...core import identity
 from ...core.textproc import similarity
 from ...infra import registry, store
 from ...infra.sources import cninfo, eastmoney
@@ -14,6 +15,12 @@ from ...services import discover, subject
 from ..deps import PROFILE_TTL, profile_cache
 
 router = APIRouter(tags=["企业洞察"])
+
+
+def _source_allowed(source: str) -> bool:
+    """数据源级授权：未登录 / 关闭鉴权时不限。"""
+    srcs = identity.sources()
+    return srcs is None or source in srcs
 
 
 # 名字互含且长度足够、或 3-gram 高度重合，视为同一主体（简称 vs 工商全称）
@@ -33,12 +40,14 @@ def _local_matches(q: str, limit: int) -> list[dict]:
     """
     names: list[str] = []
     try:
-        names.extend(str(s.get("name") or "").strip() for s in subject.list_all(50))
+        names.extend(str(s.get("name") or "").strip()
+                     for s in subject.list_all(50))
     except Exception:
         pass
     try:
         for r in store.list_runs(60):
-            names.extend(part.strip() for part in str(r.get("company") or "").split("·"))
+            names.extend(part.strip()
+                         for part in str(r.get("company") or "").split("·"))
     except Exception:
         pass
     out: list[dict] = []
@@ -69,7 +78,7 @@ def _registry_matches(q: str, limit: int) -> tuple[list[dict], str]:
         if any(_same_entity(name, x["name"]) for x in out):
             return
         hint = " · ".join(x for x in (str(row.get("reg_status") or ""),
-                                       str(row.get("reg_capital") or "")) if x)
+                                      str(row.get("reg_capital") or "")) if x)
         out.append({"name": name, "code": "", "market": "", "source": "registry",
                     "hint": hint or "工商登记",
                     "credit_code": row.get("credit_code") or "",
@@ -102,13 +111,16 @@ def entity_search(q: str = "", limit: int = 8):
     if not q:
         return {"items": []}
     limit = max(1, min(20, int(limit or 8)))
+    news_on, industry_on = _source_allowed("news"), _source_allowed("industry")
     with ThreadPoolExecutor(max_workers=2) as pool:
         listed_f = pool.submit(cninfo.search, q, limit)
-        clue_f = pool.submit(discover.clues, q, min(6, limit))
-        reg_f = pool.submit(_registry_matches, q, limit)
+        clue_f = pool.submit(discover.clues, q, min(
+            6, limit)) if news_on else None
+        reg_f = pool.submit(_registry_matches, q,
+                            limit) if industry_on else None
         listed = listed_f.result() or []
-        clues = clue_f.result() or []
-        reg_items, reg_note = reg_f.result()
+        clues = clue_f.result() if clue_f else []
+        reg_items, reg_note = reg_f.result() if reg_f else ([], "")
 
     items: list[dict] = []
     for it in listed:
@@ -145,7 +157,12 @@ def entity_search(q: str = "", limit: int = 8):
         if len(items) >= limit:
             items = items[:limit - 1]
         items.append(manual)
-    return {"items": items[:limit], "notes": [reg_note] if reg_note else []}
+    notes = [reg_note] if reg_note else []
+    if not news_on:
+        notes.append("资讯检索未授权，已跳过")
+    if not industry_on:
+        notes.append("工商数据源未授权，已跳过")
+    return {"items": items[:limit], "notes": notes}
 
 
 @router.get("/api/company/entity/profile")
@@ -170,7 +187,8 @@ def entity_profile(name: str = "", code: str = "", market: str = ""):
     if not prof.get("industry") and not prof.get("main_business"):
         sub = subject.get(name or short) or {}
     # 非上市主体：本地缓存或工商接口能给出信用代码、法人、注册资本与经营范围
-    reg = {} if code else (registry.resolve(name or short) or {})
+    reg = {} if code or not _source_allowed("industry") else (
+        registry.resolve(name or short) or {})
 
     if code:
         if len(code) == 5 or "港" in market:
@@ -197,7 +215,7 @@ def entity_profile(name: str = "", code: str = "", market: str = ""):
         "listed": bool(code),
         "industry": prof.get("industry") or reg.get("industry") or sub.get("industry") or "",
         "main_business": (prof.get("main_business") or sub.get("products")
-                           or reg.get("business") or ""),
+                          or reg.get("business") or ""),
         "region": prof.get("address") or sub.get("region") or reg.get("location") or "",
         "credit_code": reg.get("credit_code") or "",
         "reg_status": reg.get("reg_status") or "",
@@ -247,6 +265,8 @@ def discover_companies(data: dict | None = Body(default=None)):
     region = str(data.get("region") or "").strip()
     if not products and not region:
         raise HTTPException(400, "至少填写主营产品（品类词）")
+    if not _source_allowed("news"):
+        raise HTTPException(403, "权限不足：未授权使用资讯检索数据源")
     try:
         return discover.find(products, region,
                              days=int(data.get("days") or 180),

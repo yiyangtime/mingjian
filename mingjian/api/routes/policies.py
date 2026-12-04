@@ -7,6 +7,7 @@ import time
 from fastapi import APIRouter, Body, HTTPException
 
 from ...config import ROOT
+from ...core import identity
 from ...infra import store
 from ...infra.sources import cninfo, eastmoney
 from ...services import govpolicy, policy, subject
@@ -61,6 +62,9 @@ def gov_collect(company: str = "", refresh: str = "0", province: str = "",
     company = company.strip()
     if not company:
         raise HTTPException(400, "请提供公司名称")
+    srcs = identity.sources()
+    if srcs is not None and "gov" not in srcs:
+        raise HTTPException(403, "权限不足：未授权使用政府站点数据源")
     if not truthy(refresh):
         hit = govpolicy.load_cache(company)
         if hit:
@@ -70,7 +74,8 @@ def gov_collect(company: str = "", refresh: str = "0", province: str = "",
             return hit
 
     ent = cninfo.resolve(company) or {"short_name": company, "code": ""}
-    prof = eastmoney.profile(ent.get("code", ""), ent.get("market", "")) if ent.get("code") else {}
+    prof = eastmoney.profile(ent.get("code", ""), ent.get(
+        "market", "")) if ent.get("code") else {}
     # 非上市主体没有公开档案：退到自述档案取行业/产品/所在地，
     # 否则检索词只能从公司名里猜，取回的政策必然跑偏。
     sub = {}

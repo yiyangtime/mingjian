@@ -15,6 +15,11 @@
 | 省级工信主管部门（31 个） | 地方政策与补贴公告 | `services/govpolicy.py` 的 `PROVINCE_SITES` | 失败自动重试一轮，仍不可达时回放 7 天内缓存并标注；健康记入 `data/prov_health.json` |
 | 用户上传材料 | 政策文件（pdf / docx / txt / md / html） | `services/policy.py` | 单份失败只影响该份，进异常清单；扫描件装了 tesseract 走 OCR，未装则判失败并提示补可编辑版 |
 
+数据源级授权按四类通道归类（`users.scopes.sources`）：`announcement` = 巨潮公告，
+`news` = 东方财富 / 百度资讯，`gov` = 工信部与省级站点，`industry` = 工商登记。
+未授权的采集通道在作业里跳过（公告与资讯全禁时直接报错），政府取数、线索发现
+与工商检索按授权拒绝或降级；范围随作业参数落库并在续跑 / 补料 / 定时任务中沿用。
+
 ## 二、调用约定
 
 - 所有请求经 `core/net.py`：统一超时、有限重试、同域最小间隔（`host_interval`，默认 0.45 秒）。

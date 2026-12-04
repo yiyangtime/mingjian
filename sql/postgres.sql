@@ -206,6 +206,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT,
   avatar TEXT,
   role TEXT NOT NULL DEFAULT 'analyst',
+  scopes TEXT,
   password_hash TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,

@@ -94,7 +94,9 @@ def generate_avatar(request: Request, data: dict | None = Body(default=None)):
 @router.get("/api/users")
 def list_users():
     return {"users": authsvc.list_users(),
-            "roles": [{"value": r, "label": authsvc.ROLE_LABELS[r]} for r in authsvc.ROLES]}
+            "roles": [{"value": r, "label": authsvc.ROLE_LABELS[r]} for r in authsvc.ROLES],
+            "tasks": [{"value": k, "label": v} for k, v in authsvc.TASK_SCOPES.items()],
+            "sources": [{"value": k, "label": v} for k, v in authsvc.SOURCE_SCOPES.items()]}
 
 
 @router.post("/api/users")

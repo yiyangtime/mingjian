@@ -13,6 +13,7 @@ interface User {
   avatar: string
   role: string
   role_label: string
+  scopes?: { tasks: string[]; sources: string[] }
   enabled: boolean
   last_login_at: string
 }
@@ -20,14 +21,23 @@ interface Role {
   value: string
   label: string
 }
+interface ScopeOption {
+  value: string
+  label: string
+}
 
 const users = ref<User[]>([])
 const roles = ref<Role[]>([])
+const tasks = ref<ScopeOption[]>([])
+const sources = ref<ScopeOption[]>([])
 const loading = ref(true)
 const busy = ref('')
 const open = ref(false)
 const editing = ref<User | null>(null)
-const form = reactive({ username: '', name: '', role: 'analyst', password: '', enabled: true })
+const form = reactive({
+  username: '', name: '', role: 'analyst', password: '', enabled: true,
+  tasks: [] as string[], sources: [] as string[],
+})
 
 const me = computed(() => session.user.value)
 const isSelf = computed(() => !!editing.value && editing.value.id === me.value?.id)
@@ -35,9 +45,13 @@ const isSelf = computed(() => !!editing.value && editing.value.id === me.value?.
 async function load(): Promise<void> {
   loading.value = true
   try {
-    const d = await api.get<{ users: User[]; roles: Role[] }>('/api/users')
+    const d = await api.get<{
+      users: User[]; roles: Role[]; tasks?: ScopeOption[]; sources?: ScopeOption[]
+    }>('/api/users')
     users.value = d.users || []
     roles.value = d.roles || []
+    tasks.value = d.tasks || []
+    sources.value = d.sources || []
   } catch (e) {
     toast('读取用户失败：' + (e as Error).message)
   } finally {
@@ -45,9 +59,35 @@ async function load(): Promise<void> {
   }
 }
 
+function allTasks(): string[] {
+  return tasks.value.map((t) => t.value)
+}
+
+function allSources(): string[] {
+  return sources.value.map((s) => s.value)
+}
+
+function scopeText(u: User): string {
+  if (u.role === 'admin') return '全部'
+  const t = u.scopes?.tasks?.length ?? tasks.value.length
+  const s = u.scopes?.sources?.length ?? sources.value.length
+  if (t === tasks.value.length && s === sources.value.length) return '全部'
+  return `${t} 任务 · ${s} 源`
+}
+
+function toggleScope(kind: 'tasks' | 'sources', value: string): void {
+  const arr = kind === 'tasks' ? form.tasks : form.sources
+  const i = arr.indexOf(value)
+  if (i >= 0) arr.splice(i, 1)
+  else arr.push(value)
+}
+
 function addUser(): void {
   editing.value = null
-  Object.assign(form, { username: '', name: '', role: 'analyst', password: '', enabled: true })
+  Object.assign(form, {
+    username: '', name: '', role: 'analyst', password: '', enabled: true,
+    tasks: allTasks(), sources: allSources(),
+  })
   open.value = true
 }
 
@@ -55,6 +95,8 @@ function editUser(u: User): void {
   editing.value = u
   Object.assign(form, {
     username: u.username, name: u.name, role: u.role, password: '', enabled: u.enabled,
+    tasks: u.scopes?.tasks ? [...u.scopes.tasks] : allTasks(),
+    sources: u.scopes?.sources ? [...u.scopes.sources] : allSources(),
   })
   open.value = true
 }
@@ -72,6 +114,10 @@ async function save(): Promise<void> {
     toast('口令至少 6 位')
     return
   }
+  if (form.role !== 'admin' && !form.tasks.length) {
+    toast('至少保留一项任务权限')
+    return
+  }
   busy.value = 'save'
   try {
     await api.post('/api/users', {
@@ -82,6 +128,9 @@ async function save(): Promise<void> {
       role: form.role,
       password: form.password || undefined,
       enabled: form.enabled,
+      scopes: form.role === 'admin'
+        ? undefined
+        : { tasks: [...form.tasks], sources: [...form.sources] },
     })
     open.value = false
     toast(editing.value ? `已保存：${form.username}` : `已新增：${form.username}`)
@@ -140,7 +189,7 @@ onMounted(load)
     <div v-else-if="!users.length" class="uempty">暂无用户</div>
     <div v-else class="utable">
       <div class="urow urow-head">
-        <span>用户名</span><span>姓名</span><span>角色</span><span>状态</span>
+        <span>用户名</span><span>姓名</span><span>角色</span><span>范围</span><span>状态</span>
         <span>最近登录</span><span class="uactions-h">操作</span>
       </div>
       <div v-for="u in users" :key="u.id" class="urow" :class="{ off: !u.enabled }">
@@ -153,6 +202,7 @@ onMounted(load)
           <span class="unick-t">{{ u.name }}</span>
         </span>
         <span><i class="role" :data-role="u.role">{{ u.role_label }}</i></span>
+        <span class="uscope">{{ scopeText(u) }}</span>
         <span class="ustate">{{ u.enabled ? '启用' : '停用' }}</span>
         <span class="ulast">{{ u.last_login_at || '—' }}</span>
         <span class="uactions">
@@ -171,7 +221,7 @@ onMounted(load)
   </section>
 
   <AppModal
-    :open="open" :title="editing ? '编辑用户' : '新增用户'" width="520px" @close="open = false"
+    :open="open" :title="editing ? '编辑用户' : '新增用户'" width="620px" @close="open = false"
   >
     <div class="uform">
       <div class="frow">
@@ -190,6 +240,26 @@ onMounted(load)
         <select v-model="form.role" :disabled="isSelf">
           <option v-for="r in roles" :key="r.value" :value="r.value">{{ r.label }}（{{ r.value }}）</option>
         </select>
+      </div>
+      <div class="frow span2">
+        <label>任务权限</label>
+        <div class="chips">
+          <button
+            v-for="t in tasks" :key="t.value" type="button" class="chip"
+            :class="{ on: form.role === 'admin' || form.tasks.includes(t.value) }"
+            :disabled="form.role === 'admin'" @click="toggleScope('tasks', t.value)"
+          >{{ t.label }}</button>
+        </div>
+      </div>
+      <div class="frow span2">
+        <label>数据源</label>
+        <div class="chips">
+          <button
+            v-for="s in sources" :key="s.value" type="button" class="chip"
+            :class="{ on: form.role === 'admin' || form.sources.includes(s.value) }"
+            :disabled="form.role === 'admin'" @click="toggleScope('sources', s.value)"
+          >{{ s.label }}</button>
+        </div>
       </div>
       <div class="frow">
         <label>{{ editing ? '重置口令（留空沿用）' : '初始口令' }}</label>
@@ -219,7 +289,7 @@ onMounted(load)
 .utable { margin-top: 14px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
 .urow {
   display: grid;
-  grid-template-columns: 1.1fr 1fr .8fr .6fr 1.2fr 1.3fr;
+  grid-template-columns: 1.1fr 1fr .8fr 1fr .6fr 1.2fr 1.3fr;
   gap: 10px; align-items: center;
   padding: 10px 14px; font-size: 12.5px;
   border-top: 1px solid var(--line);
@@ -228,6 +298,7 @@ onMounted(load)
 .urow-head { background: #F9FAFB; color: var(--mute); font-size: 12px; font-weight: 600; }
 .urow.off { opacity: .62; }
 .uname { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.uscope { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--mute); }
 .unick { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .unick-t, .ulast { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .uava {
@@ -266,9 +337,17 @@ onMounted(load)
   grid-column: span 2; font-size: 11.5px; line-height: 1.7; color: var(--warn);
   background: var(--warn-soft); border-radius: 6px; padding: 7px 10px;
 }
+.span2 { grid-column: span 2; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip {
+  border: 1px solid var(--line); background: var(--card); border-radius: 999px;
+  padding: 4px 11px; font-size: 12px; color: var(--mute); cursor: pointer;
+}
+.chip.on { background: var(--accent-soft); border-color: var(--accent-line); color: var(--accent); }
+.chip:disabled { cursor: default; opacity: .75; }
 @media (max-width: 900px) {
-  .urow { grid-template-columns: 1fr .8fr .6fr 1fr; }
-  .urow > span:nth-child(2), .urow > span:nth-child(5) { display: none; }
+  .urow { grid-template-columns: 1fr .8fr 1fr .6fr 1fr; }
+  .urow > span:nth-child(2), .urow > span:nth-child(6) { display: none; }
 }
 @media (max-width: 640px) {
   .uform { grid-template-columns: 1fr; }

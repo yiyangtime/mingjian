@@ -16,7 +16,7 @@
   离线优化      —— 候选校验、基线对照、门禁拒绝、草案抽取、待标注采集、召回候选生成、上线与回滚、检索词/提示词/模板候选门禁
   报告导出      —— Word 成稿的包结构、标题/表格/中文，空成稿不炸
   表格导入      —— xlsx 共享字符串、日期序列还原与按行拆政策
-  登录与权限    —— 口令摘要校验、会话过期、角色门槛与最后一个管理员保护
+  登录与权限    —— 口令摘要校验、会话过期、角色门槛、任务/数据源范围与最后一个管理员保护
 
 纯函数为主，不依赖网络；联网链路由 API 冒烟另行验证。
 """
@@ -36,10 +36,10 @@ from mingjian.services import (
     subject,
     topic,
 )
-from mingjian.runtime import compare, research
+from mingjian.runtime import compare, jobs, pipeline, research
 from mingjian.infra.sources import cninfo
 from mingjian.infra import llm, llmcfg, push, scheduler, store
-from mingjian.core import context, verify
+from mingjian.core import context, identity, verify
 from mingjian.config import CFG
 import pathlib
 import subprocess
@@ -1335,7 +1335,7 @@ def _memory_expand():
         shutil.rmtree(tmpdir, ignore_errors=True)
 
 
-@case("等待补料：零材料转 waiting_input，补链接抓正文续跑；无材料可直接续跑")
+@case("等待补料：零材料转 waiting_input，补链接或文件后续跑；无材料可直接续跑")
 def _waiting_input():
     import shutil
     import tempfile
@@ -1419,7 +1419,37 @@ def _waiting_input():
         assert store.get_run(rid2)["status"] == "done"
         assert res2["facts"] == [] and res2["docs"] == [], res2
 
-        # 4) jobs 层：NeedInput 落成 waiting_input，不记失败，事件带 need_input
+        # 4) 文件补料：解析后正文直接入库，续跑不再联网也能抽到事实
+        rid3 = "RWAIT-0003"
+        try:
+            pipeline.run("示例公司", run_id=rid3)
+            raise AssertionError("零材料应停在等待补料")
+        except pipeline.NeedInput:
+            pass
+        import base64
+
+        from mingjian.api.routes import runs as run_routes
+
+        body = (
+            "示例公司发布公告，拟投资 10 亿元扩建产线，新增产能 30%，预计明年投产。"
+            "本次扩产面向新能源市场，达产后年产值约 20 亿元，项目建设周期约两年。"
+            "公司同步披露了环评批复与用地手续，产能爬坡分两阶段完成。"
+        )
+        docs3, skipped3 = run_routes._file_docs(
+            rid3, store.get_run(rid3).get("entity_key") or "",
+            [{"name": "补充材料.txt",
+              "b64": base64.b64encode(body.encode("utf-8")).decode()},
+             {"name": "不可读.exe", "b64": ""}])
+        assert docs3 and docs3[0]["evidence_level"] == "full", docs3
+        assert docs3[0]["url"] == "" and docs3[0]["body"], docs3
+        assert skipped3, skipped3
+        store.add_documents(docs3)
+        res3 = pipeline.run("示例公司", run_id=rid3, resume=True)
+        assert store.get_run(rid3)["status"] == "done"
+        assert res3["facts"], "文件正文应抽到事实"
+        assert res3["stats"]["manual"] == 1, res3["stats"]
+
+        # 5) jobs 层：NeedInput 落成 waiting_input，不记失败，事件带 need_input
         from mingjian.runtime import jobs
 
         def boom(*a, **k):
@@ -3797,7 +3827,7 @@ def _xlsx_import():
 
 # ---------------------------------------------------------------- 登录与权限
 
-@case("登录与会话：口令摘要、令牌过期、角色门槛与管理员保护")
+@case("登录与会话：口令摘要、令牌过期、角色门槛、任务与数据源范围及管理员保护")
 def _auth_users():
     import base64
     import shutil
@@ -3835,6 +3865,64 @@ def _auth_users():
         assert not auth.role_at_least("viewer", "analyst")
         assert auth.role_at_least("analyst", "analyst")
         assert auth.role_at_least("admin", "admin")
+
+        # 任务级 + 数据源级范围：缺省层视为全部，管理员恒全部，空层为未授权
+        assert auth.parse_scopes("") == {"tasks": None, "sources": None}
+        parsed = auth.parse_scopes(
+            '{"tasks":["company","bogus"],"sources":["news"]}')
+        assert parsed == {"tasks": ["company"], "sources": ["news"]}, parsed
+        assert auth.effective_scopes(
+            {"role": "admin", "scopes": ""})["tasks"] == list(auth.TASK_SCOPES)
+        assert auth.task_scope("/api/company") == "company"
+        assert auth.task_scope("/api/company/run") == "company"
+        assert auth.task_scope("/api/companyx") is None
+        assert auth.task_scope("/api/users") is None
+        limited = auth.create_user({
+            "username": "scope1", "role": "analyst", "password": "Scope123456",
+            "scopes": {"tasks": ["company"], "sources": ["announcement"]}})
+        assert limited["scopes"] == {"tasks": ["company"],
+                                     "sources": ["announcement"]}, limited
+        assert auth.task_allowed(limited, "company")
+        assert not auth.task_allowed(limited, "policy")
+        assert auth.task_allowed(store.get_user("admin"), "policy")
+        # 管理员不落限制；未知项与空任务被拒
+        assert auth._clean_scopes(
+            {"tasks": ["company"], "sources": []}, "admin") == ""
+        for bad in ({"tasks": [], "sources": []},
+                    {"tasks": ["company"], "sources": ["bogus"]},
+                    {"tasks": ["nope"], "sources": []}):
+            try:
+                auth._clean_scopes(bad, "analyst")
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("非法范围不应保存：" + str(bad))
+        # 采集类任务至少需要一路公告或资讯源
+        assert auth.insight_ready(None)
+        assert auth.insight_ready(["announcement"])
+        assert auth.insight_ready(["gov", "news"])
+        assert not auth.insight_ready([])
+        assert not auth.insight_ready(["gov", "industry"])
+        # 数据源范围随作业参数进入运行配置；全禁时采集直接报错
+        scoped = jobs._cfg_from_params({"sources": ["announcement"]})
+        assert scoped.sources == ["announcement"]
+        assert getattr(jobs._cfg_from_params({}), "sources", None) is None
+        pipe = pipeline.Pipeline("自测企业", scoped)
+        assert pipe._allows("announcement") and not pipe._allows("news")
+        try:
+            pipeline.Pipeline(
+                "自测企业", jobs._cfg_from_params({"sources": []}))._s2_collect()
+        except ValueError as e:
+            assert "未授权" in str(e), e
+        else:
+            raise AssertionError("公告与资讯均未授权时不应开始采集")
+        # 请求上下文：空列表表示无可用数据源，缺省表示不限
+        token = identity.set_scopes({"tasks": ["company"], "sources": []})
+        try:
+            assert identity.sources() == []
+        finally:
+            identity.reset_scopes(token)
+        assert identity.sources() is None
 
         viewer = auth.create_user({"username": "viewer1", "name": "只读同事",
                                    "role": "viewer", "password": "View123456"})

@@ -1,8 +1,10 @@
 """企业洞察运行路由：发起、轮询、取消、补料与续跑、历史、报告、事实表与推送。"""
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import os
 import re
 import threading
 import time
@@ -10,11 +12,81 @@ import time
 from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import Response
 
+from ...core import identity
 from ...infra import push, store
 from ...runtime import jobs, pipeline
+from ...services import auth as authsvc
+from ...services import policy as P
 from ...services import report as R
 
 router = APIRouter(tags=["企业洞察"])
+
+
+def _restrict_sources(params: dict) -> dict:
+    """续跑 / 补料沿用发起时的数据源范围，但不得超出当前账号的授权。"""
+    srcs = identity.sources()
+    if srcs is None:
+        return params
+    if not srcs:
+        raise HTTPException(403, "权限不足：该账号没有可用的数据源")
+    stored = params.get("sources")
+    if isinstance(stored, list):
+        narrowed = [s for s in stored if s in srcs]
+        if not narrowed:
+            raise HTTPException(403, "权限不足：该运行使用的数据源不在当前账号范围内")
+        return {**params, "sources": narrowed}
+    return {**params, "sources": srcs}
+
+
+def _file_docs(rid: str, entity_key: str, files: list) -> tuple[list[dict], list[str]]:
+    """补料文件 → 正文材料：复用政策导入的解析入口，不落本机路径。"""
+    docs: list[dict] = []
+    skipped: list[str] = []
+    seen: set[str] = set()
+    total = 0
+    for i, f in enumerate(files[:10], 1):
+        name = str((f or {}).get("name") or f"补充材料{i}")[:120]
+        ext = os.path.splitext(name)[1].lower()
+        if ext not in P.SUPPORTED:
+            skipped.append(f"{name}：不支持的类型")
+            continue
+        if name in seen:
+            skipped.append(f"{name}：同名文件重复")
+            continue
+        try:
+            raw = base64.b64decode((f or {}).get("b64") or "")
+        except Exception:
+            skipped.append(f"{name}：内容解码失败")
+            continue
+        if not raw:
+            skipped.append(f"{name}：空文件")
+            continue
+        if len(raw) > 40 * 1024 * 1024:
+            skipped.append(f"{name}：超过 40MB")
+            continue
+        if total + len(raw) > 80 * 1024 * 1024:
+            skipped.append(f"{name}：累计超过 80MB")
+            continue
+        total += len(raw)
+        seen.add(name)
+        try:
+            pages, _note = P.read_bytes(name, raw)
+        except Exception as e:
+            skipped.append(f"{name}：{type(e).__name__}: {e}")
+            continue
+        text = "\n\n".join(p.strip() for p in pages if p and p.strip()).strip()
+        if not text:
+            skipped.append(f"{name}：没有读到正文")
+            continue
+        docs.append({
+            "id": "D" + hashlib.md5(f"{rid}|{name}".encode("utf-8", "ignore")).hexdigest()[:10],
+            "run_id": rid, "entity_key": entity_key,
+            "kind": "manual", "title": name, "url": "",
+            "source": "人工补充", "published_at": "",
+            "fetched_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "evidence_level": "full", "body": text[:500_000],
+        })
+    return docs, skipped
 
 
 @router.get("/api/company/run/{rid}")
@@ -184,6 +256,14 @@ def start_run(data: dict | None = Body(default=None)):
     company = str(data.get("company") or "").strip()
     if not company:
         raise HTTPException(400, "请提供公司名称")
+    srcs = identity.sources()
+    if srcs is not None:
+        if not srcs:
+            raise HTTPException(403, "权限不足：该账号没有可用的数据源")
+        if not authsvc.insight_ready(srcs):
+            raise HTTPException(403, "权限不足：企业洞察需要公告或资讯数据源")
+        # 数据源范围随参数落库，续跑与补料沿用发起时的授权
+        data = {**data, "sources": srcs}
     rid = jobs._enqueue_run(company, jobs._cfg_from_params(data))
     return {"run_id": rid, "status": "queued"}
 
@@ -238,7 +318,11 @@ def resume_run(rid: str):
         params = json.loads((run or {}).get("params") or "{}")
     except Exception:
         params = {}
+    params = _restrict_sources(params)
     cp = store.last_checkpoint(rid)
+    cp_step = int((cp or {}).get("step") or 0)
+    # 检查点 N 表示前 N 步已完成；对外提示的是接下来要跑的那一步
+    next_step = min(7, cp_step + 1) if cp_step else 0
     if store.lease_alive("run", rid):
         raise HTTPException(409, "该运行的租约仍在有效期内，请稍后再续跑")
     job = jobs._new_job(rid, company)
@@ -251,15 +335,14 @@ def resume_run(rid: str):
     if status == "waiting_input":
         reason = "未补充材料，直接续跑（报告列出数据缺口）"
     else:
-        reason = f"从第 {cp['step']} 步检查点续跑" if cp else "无检查点，从头重跑"
+        reason = f"从第 {next_step} 步续跑" if next_step else "无检查点，从头重跑"
     store.add_audit("", rid, "resume", company, reason=reason, actor="业务用户")
-    return {"run_id": rid, "status": "queued",
-            "from_step": (cp or {}).get("step", 0)}
+    return {"run_id": rid, "status": "queued", "from_step": next_step}
 
 
 @router.post("/api/company/run/{rid}/input")
 def supply_input(rid: str, data: dict | None = Body(default=None)):
-    """等待补料时提交链接：落成 manual 材料，抓正文后从第 3 步继续。"""
+    """等待补料时提交链接或文件：落成 manual 材料，续跑后从第 3 步继续。"""
     data = data or {}
     raw = data.get("urls") or []
     if isinstance(raw, str):
@@ -275,8 +358,11 @@ def supply_input(rid: str, data: dict | None = Body(default=None)):
         seen.add(u)
         urls.append(u)
     urls = urls[:20]
-    if not urls:
-        raise HTTPException(400, "请至少提供一条有效链接")
+    files = data.get("files") or []
+    if not isinstance(files, list):
+        files = []
+    if not urls and not files:
+        raise HTTPException(400, "请至少提供一条链接或一份文件")
     run = store.get_run(rid) or {}
     if not run:
         raise HTTPException(404, "找不到该运行")
@@ -301,13 +387,19 @@ def supply_input(rid: str, data: dict | None = Body(default=None)):
             "source": "人工补充", "published_at": "",
             "fetched_at": fetched_at, "evidence_level": "title",
         })
+    file_docs, skipped = _file_docs(rid, run.get("entity_key") or "", files)
+    docs.extend(file_docs)
+    if not docs:
+        raise HTTPException(400, "没有可用的补充材料：" + "；".join(skipped[:3]))
     store.add_documents(docs)
     store.add_audit(run.get("entity_key") or "", rid, "supply_input", str(len(docs)),
-                    reason=f"补充链接 {len(docs)} 条并继续", actor="业务用户")
+                    reason=f"补充链接 {len(urls)} 条 / 文件 {len(file_docs)} 份并继续",
+                    actor="业务用户")
     try:
         params = json.loads(run.get("params") or "{}")
     except Exception:
         params = {}
+    params = _restrict_sources(params)
     job = jobs._new_job(rid, run.get("company") or "")
     jobs.attach_run(rid)
     with jobs._LOCK:
@@ -315,4 +407,5 @@ def supply_input(rid: str, data: dict | None = Body(default=None)):
     threading.Thread(target=jobs._worker,
                      args=(job, jobs._cfg_from_params(params)),
                      kwargs={"resume": True}, daemon=True).start()
-    return {"run_id": rid, "status": "queued", "added": len(docs), "from_step": 2}
+    return {"run_id": rid, "status": "queued", "added": len(docs),
+            "from_step": 3, "skipped": skipped}

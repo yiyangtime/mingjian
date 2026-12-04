@@ -54,7 +54,8 @@ async def _lifespan(app: FastAPI):
             LOG.warning("已创建管理员 %s，初始口令 %s —— 登录后请立即修改",
                         boot["username"], boot["password"])
         elif boot:
-            LOG.info("已创建管理员 %s（口令来自 MINGJIAN_ADMIN_PASSWORD）", boot["username"])
+            LOG.info("已创建管理员 %s（口令来自 MINGJIAN_ADMIN_PASSWORD）",
+                     boot["username"])
     # 心跳续约本进程与在跑任务；多副本重启时，别的进程的租约没到期就不会被归集
     jobs.start_heartbeat()
     # 上次进程留下的 queued/running 已经没有线程在跑，先落成失败，避免前端无限轮询
@@ -104,12 +105,21 @@ def create_app() -> FastAPI:
             label = authsvc.ROLE_LABELS.get(need, need)
             return JSONResponse(
                 {"error": f"权限不足：该操作需要{label}及以上角色"}, status_code=403)
-        # 审计署名随登录用户走，路由里的 add_audit 不必逐个传 actor
-        token_ctx = identity.set_actor(user.get("name") or user.get("username") or "")
+        task = authsvc.task_scope(request.url.path)
+        if task and not authsvc.task_allowed(user, task):
+            return JSONResponse(
+                {"error": f"权限不足：未授权访问「{authsvc.TASK_SCOPES.get(task, task)}」"},
+                status_code=403)
+        # 审计署名随登录用户走，路由里的 add_audit 不必逐个传 actor；
+        # 任务 / 数据源范围写进上下文，发起任务时带进作业参数。
+        token_ctx = identity.set_actor(
+            user.get("name") or user.get("username") or "")
+        scope_ctx = identity.set_scopes(user.get("scopes") or {})
         try:
             return await call_next(request)
         finally:
             identity.reset_actor(token_ctx)
+            identity.reset_scopes(scope_ctx)
 
     @app.middleware("http")
     async def _access_log(request: Request, call_next):

@@ -96,7 +96,8 @@ TABLES: tuple[Table, ...] = (
             Col("fetched_at"),
             Col("extra", "text"),
         ),
-        indexes=(("idx_doc_run", ("run_id",)), ("idx_doc_entity", ("entity_key",))),
+        indexes=(("idx_doc_run", ("run_id",)),
+                 ("idx_doc_entity", ("entity_key",))),
     ),
     Table(
         "facts",
@@ -118,7 +119,8 @@ TABLES: tuple[Table, ...] = (
             Col("conflict_note", "text"),
             Col("created_at"),
         ),
-        indexes=(("idx_fact_run", ("run_id",)), ("idx_fact_entity", ("entity_key",))),
+        indexes=(("idx_fact_run", ("run_id",)),
+                 ("idx_fact_entity", ("entity_key",))),
     ),
     Table(
         "snapshots",
@@ -189,7 +191,8 @@ TABLES: tuple[Table, ...] = (
             Col("enabled", "int", default="1"),
             Col("last_run_at"),
             Col("last_run_id"),
-            Col("last_run_mode"),        # 最近一次运行：scheduled=按计划 / catchup=补跑 / manual=手动触发
+            # 最近一次运行：scheduled=按计划 / catchup=补跑 / manual=手动触发
+            Col("last_run_mode"),
             Col("next_run_at"),
             Col("created_at"),
             Col("updated_at"),
@@ -200,9 +203,11 @@ TABLES: tuple[Table, ...] = (
         "research_tasks",
         cols=(
             Col("id", pk=True),                    # 任务编号 RTyyyymmddHHMMSS-XXXX
-            Col("template"),                        # company_brief / policy_match / competitor_leads
+            # company_brief / policy_match / competitor_leads
+            Col("template"),
             Col("title"),
-            Col("status"),                          # queued / running / done / failed / cancelled
+            # queued / running / done / failed / cancelled
+            Col("status"),
             Col("params", "text"),                  # JSON：模板参数
             Col("steps", "long"),                   # JSON：步骤、输入与每步输出摘要
             Col("result", "long"),                  # JSON：汇总成稿（板块与条目）
@@ -229,7 +234,8 @@ TABLES: tuple[Table, ...] = (
             Col("updated_at", notnull=True),
             Col("used_at"),
         ),
-        indexes=(("idx_memory_scope", ("scope",)), ("idx_memory_kind", ("kind",))),
+        indexes=(("idx_memory_scope", ("scope",)),
+                 ("idx_memory_kind", ("kind",))),
     ),
     Table(
         "companies",
@@ -249,7 +255,8 @@ TABLES: tuple[Table, ...] = (
             Col("raw", "long"),                     # 上游原文，便于字段映射排错
             Col("fetched_at"),
         ),
-        indexes=(("idx_company_name", ("name",)), ("idx_company_code", ("credit_code",))),
+        indexes=(("idx_company_name", ("name",)),
+                 ("idx_company_code", ("credit_code",))),
     ),
     Table(
         "settings",
@@ -265,8 +272,12 @@ TABLES: tuple[Table, ...] = (
             Col("id", pk=True),                     # U + 12 位十六进制
             Col("username", length=64, notnull=True, unique=True),
             Col("name"),                              # 展示名，审计里记这个
-            Col("avatar", "text"),                    # 头像 data URL（PNG/JPEG/WebP，≤300KB）
-            Col("role", notnull=True, default="'analyst'"),   # viewer / analyst / admin
+            # 头像 data URL（PNG/JPEG/WebP，≤300KB）
+            Col("avatar", "text"),
+            # viewer / analyst / admin
+            Col("role", notnull=True, default="'analyst'"),
+            # 任务 / 数据源授权（JSON，空=全部）
+            Col("scopes", "text"),
             Col("password_hash", "text", notnull=True),
             Col("enabled", "int", notnull=True, default="1"),
             Col("created_at", notnull=True),
@@ -354,10 +365,12 @@ def table_sql(t: Table, dialect: str) -> str:
         lines.append(f"  PRIMARY KEY ({_cols_sql(t.pk, dialect)})")
     if dialect == "mysql":
         for name, cols in t.uniques:
-            lines.append(f"  UNIQUE KEY {_ident(name, dialect)} ({_cols_sql(cols, dialect)})")
+            lines.append(
+                f"  UNIQUE KEY {_ident(name, dialect)} ({_cols_sql(cols, dialect)})")
         # MySQL 不支持 CREATE INDEX IF NOT EXISTS，索引写在建表语句里才可重复执行
         for name, cols in t.indexes:
-            lines.append(f"  KEY {_ident(name, dialect)} ({_cols_sql(cols, dialect)})")
+            lines.append(
+                f"  KEY {_ident(name, dialect)} ({_cols_sql(cols, dialect)})")
     body = ",\n".join(lines)
     return f"CREATE TABLE IF NOT EXISTS {_ident(t.name, dialect)} (\n{body}\n);"
 

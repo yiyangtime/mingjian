@@ -254,7 +254,7 @@ def _worker(job: dict, cfg, resume: bool = False) -> None:
         job["status"] = "waiting_input"
         job["error"] = None
         _job_push(job, {"type": "need_input",
-                        "msg": "自动检索未取得材料：可补充链接，或直接无材料继续",
+                        "msg": "自动检索未取得材料：可补充链接或文件，或直接无材料继续",
                         "ts": time.strftime("%H:%M:%S")})
         LOG.info("等待补充材料 run=%s company=%s", job.get("id"), job.get("company"))
     except Exception as e:
@@ -311,6 +311,10 @@ def _cfg_from_params(params: dict, max_fetch_cap: int = 40):
             setattr(cfg, k, int(v))
         except Exception:
             continue
+    # 数据源级授权随参数传入；缺省（旧运行 / 定时任务）不限制
+    sources = params.get("sources")
+    if isinstance(sources, list):
+        cfg.sources = [str(s) for s in sources]
     cfg.days = max(3, min(365, cfg.days))
     cfg.max_fetch = max(0, min(max_fetch_cap, cfg.max_fetch))
     return cfg
@@ -329,7 +333,11 @@ def _new_rid(prefix: str, seed) -> str:
 def _enqueue_run(company: str, cfg, trigger: str = "") -> str:
     rid = _new_rid("R", company)
     # 先落一行 runs：即使第 1 步就失败/被取消，重启后也能识别这次运行并续跑
-    store.create_run(rid, "", company, cfg.to_dict())
+    params = cfg.to_dict()
+    sources = getattr(cfg, "sources", None)
+    if isinstance(sources, list):
+        params["sources"] = sources
+    store.create_run(rid, "", company, params)
     _touch("run", rid)
     job = _new_job(rid, company)
     with _LOCK:
@@ -345,8 +353,11 @@ def _enqueue_compare(names: list[str], cfg, self_key: str = "", trigger: str = "
     rid = _new_rid("C", tuple(names))
     company = " · ".join(names)
     # entity_key 留空：竞品追踪不是单一主体，不能参与指标/专题的"最近一次运行"选择
-    store.create_run(rid, "", company, {"companies": names, "days": cfg.days,
-                                        "max_fetch": cfg.max_fetch})
+    params = {"companies": names, "days": cfg.days, "max_fetch": cfg.max_fetch}
+    sources = getattr(cfg, "sources", None)
+    if isinstance(sources, list):
+        params["sources"] = sources
+    store.create_run(rid, "", company, params)
     _touch("run", rid)
     job = _new_job(rid, company, kind="compare")
     with _LOCK:

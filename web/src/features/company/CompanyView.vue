@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppHeader from '../../shared/components/AppHeader.vue'
 import PageHeader from '../../shared/components/PageHeader.vue'
@@ -12,7 +12,8 @@ import { toast } from '../../shared/composables/toast'
 import { confirmAsk } from '../../shared/composables/confirm'
 import { actorName } from '../../shared/composables/identity'
 import { useRunPolling } from '../../shared/composables/runPolling'
-import { copyText, durationText, relTime, stamp, statusCls, statusLabel } from '../../shared/lib/format'
+import { useRunLogs } from './useRunLogs'
+import { copyText, durationText, relTime, statusCls, statusLabel } from '../../shared/lib/format'
 import { renderMd } from '../../shared/lib/markdown'
 import { readJson, writeJson } from '../../shared/lib/storage'
 import type { Fact, Health, RunEvent, RunPoll, RunResult, RunSummary, Schedule, StepState } from '../../shared/types'
@@ -49,8 +50,6 @@ const schedForm = reactive({ company: '', freq: 'daily', weekday: '1', time: '09
 const progressVisible = ref(false)
 const running = ref(false)
 const steps = ref<StepState[]>([])
-const logs = ref<{ ts: string; msg: string; level: string }[]>([])
-const logsEl = ref<HTMLElement | null>(null)
 const lastId = ref('')
 const cancelable = ref(false)
 const resumable = ref(false)
@@ -60,7 +59,6 @@ const failedState = ref(false)
 const failMsg = ref('')
 const runCompany = ref('')
 const elapsed = ref(0)
-const logFollow = ref(true)
 const harvestBusy = ref(false)
 const pushBusy = ref(false)
 let elapsedTimer: number | undefined
@@ -132,30 +130,7 @@ function loadMore(): void {
 }
 
 /* ---------- 运行 ---------- */
-function addLog(msg: string, level = 'i', ts?: string): void {
-  logs.value.push({ ts: ts || stamp(), msg, level })
-}
-
-watch(
-  () => logs.value.length,
-  () => nextTick(() => {
-    // 用户往上翻看时不要强行拽回底部
-    if (logsEl.value && logFollow.value) logsEl.value.scrollTop = logsEl.value.scrollHeight
-  }),
-)
-
-function onLogScroll(): void {
-  const el = logsEl.value
-  if (!el) return
-  logFollow.value = el.scrollHeight - el.scrollTop - el.clientHeight < 36
-}
-
-function jumpLatest(): void {
-  logFollow.value = true
-  nextTick(() => {
-    if (logsEl.value) logsEl.value.scrollTop = logsEl.value.scrollHeight
-  })
-}
+const { logs, logFollow, addLog, onLogScroll, jumpLatest, resetLogs } = useRunLogs()
 
 function startElapsed(): void {
   stopElapsed()
@@ -239,8 +214,7 @@ async function start(): Promise<void> {
   resumable.value = false
   needInput.value = false
   steps.value = []
-  logs.value = []
-  logFollow.value = true
+  resetLogs()
   startElapsed()
   addLog('提交任务：' + c)
   try {
@@ -343,6 +317,8 @@ async function resume(): Promise<void> {
   try {
     const d = await api.post<{ from_step?: number }>(`/api/company/run/${lastId.value}/resume`)
     toast(d.from_step ? `从第 ${d.from_step} 步续跑` : '没有检查点，从头重跑')
+    // 轮询从 seq 0 回放已落库的事件，先清空本地日志避免重复
+    resetLogs()
     startPoll(lastId.value)
   } catch (e) {
     toast('续跑失败：' + (e as Error).message)
@@ -360,14 +336,16 @@ function markNeedInput(d: RunPoll): void {
   needInput.value = true
   running.value = false
   stateText.value = '等待补料'
-  addLog('自动采集未取得材料：可补充链接，或直接无材料继续', 'warn')
-  toast('自动采集未取得材料，等待补充链接')
+  addLog('自动采集未取得材料：可补充链接或文件，或直接无材料继续', 'warn')
+  toast('自动采集未取得材料，等待补充链接或文件')
 }
 
 function onSupplied(): void {
   needInput.value = false
   running.value = true
   stateText.value = '续跑中'
+  // 同上：重放事件前清空日志，避免与补料前的行重复
+  resetLogs()
   startElapsed()
   startPoll(lastId.value)
 }
@@ -568,7 +546,7 @@ async function openHist(id: string): Promise<void> {
       }
       return
     }
-    logs.value = []
+    resetLogs()
     steps.value = []
     if (d.events) d.events.forEach(applyEvent)
     if (d.steps && d.steps.length) steps.value = d.steps
@@ -659,7 +637,7 @@ async function schedAct(action: 'run' | 'toggle' | 'del', id: string): Promise<v
     const d = await api.post<{ run_id?: string }>(url, body)
     if (action === 'run') {
       result.value = null
-      logs.value = []
+      resetLogs()
       steps.value = []
       progressVisible.value = true
       running.value = true

@@ -17,7 +17,7 @@ export interface RunPollHooks {
   onDone: (d: RunPoll) => void
   onFailed?: (d: RunPoll) => void
   onCancelled?: (d: RunPoll) => void
-  /** 采集零材料，停在等待补充链接；轮询已停止，由调用方展示补料入口 */
+  /** 采集零材料，停在等待补充链接或文件；轮询已停止，由调用方展示补料入口 */
   onInput?: (d: RunPoll) => void
   /** 网络/服务错误：轮询已停止，调用方负责提示 */
   onError?: (err: Error) => void

@@ -233,6 +233,7 @@ CREATE TABLE IF NOT EXISTS users (
   name TEXT,                     -- 展示名，审计里记这个
   avatar TEXT,                   -- 头像 data URL（PNG/JPEG/WebP，≤300KB）
   role TEXT NOT NULL DEFAULT 'analyst',   -- viewer / analyst / admin
+  scopes TEXT,                   -- 任务 / 数据源授权（JSON，空=全部）
   password_hash TEXT NOT NULL,   -- pbkdf2_sha256$迭代次数$盐$摘要
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at TEXT NOT NULL,
@@ -290,7 +291,7 @@ _PATCH_COLUMNS = {
     "facts": (("conflict", "INTEGER DEFAULT 0"), ("conflict_note", "TEXT")),
     "research_tasks": (("source", "TEXT"),),
     "schedules": (("last_run_mode", "TEXT"),),
-    "users": (("avatar", "TEXT"),),
+    "users": (("avatar", "TEXT"), ("scopes", "TEXT")),
 }
 
 
@@ -669,10 +670,11 @@ def create_user(user: dict) -> None:
     ts = now()
     with tx() as c:
         c.execute(
-            "INSERT INTO users (id,username,name,role,password_hash,enabled,created_at,updated_at) "
-            "VALUES (?,?,?,?,?,?,?,?)",
+            "INSERT INTO users (id,username,name,role,scopes,password_hash,enabled,created_at,updated_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
             (user["id"], user["username"], user.get("name") or user["username"],
-             user.get("role") or "analyst", user["password_hash"],
+             user.get("role") or "analyst", user.get("scopes") or "",
+             user["password_hash"],
              1 if user.get("enabled", True) else 0, ts, ts))
 
 
@@ -693,7 +695,7 @@ def list_users():
 
 
 def update_user(uid: str, **fields) -> None:
-    allowed = ("name", "role", "enabled", "password_hash", "avatar")
+    allowed = ("name", "role", "enabled", "password_hash", "avatar", "scopes")
     pairs = {k: v for k, v in fields.items() if k in allowed}
     if not pairs:
         return

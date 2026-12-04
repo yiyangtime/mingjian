@@ -631,6 +631,8 @@ async function resume(): Promise<void> {
   try {
     const d = await api.post<{ from_step?: number }>(`/api/company/run/${runId.value}/resume`)
     toast(d.from_step ? `从第 ${d.from_step} 步续跑` : '没有检查点，从头重跑')
+    // 轮询从 seq 0 回放已落库的事件，先清空本地日志避免重复
+    logs.value = []
     startPoll(runId.value)
   } catch (e) {
     toast('续跑失败：' + (e as Error).message)

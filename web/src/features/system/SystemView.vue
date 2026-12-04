@@ -3,22 +3,20 @@ import { onMounted, ref } from 'vue'
 import AppHeader from '../../shared/components/AppHeader.vue'
 import PageHeader from '../../shared/components/PageHeader.vue'
 import { api } from '../../shared/api'
-import { toast } from '../../shared/composables/toast'
 import SystemStatusCard from './components/SystemStatusCard.vue'
 import ScheduleCard from './components/ScheduleCard.vue'
 import ProvHealthCard from './components/ProvHealthCard.vue'
 import AuditCard from './components/AuditCard.vue'
-import type { AuditRow, SystemInfo } from './types'
+import { useAuditLog } from './useAuditLog'
+import type { SystemInfo } from './types'
 
 const sys = ref<SystemInfo | null>(null)
 const sysErr = ref('')
 
-const auditRows = ref<AuditRow[]>([])
-const auditTotal = ref(0)
-const auditActions = ref<string[]>([])
-const auditQ = ref('')
-const auditAction = ref('')
-const auditBusy = ref(false)
+const {
+  rows: auditRows, total: auditTotal, actions: auditActions,
+  q: auditQ, action: auditAction, busy: auditBusy, load: loadAudit,
+} = useAuditLog()
 
 async function loadSystem(): Promise<void> {
   try {
@@ -27,26 +25,6 @@ async function loadSystem(): Promise<void> {
   } catch (e) {
     sys.value = null
     sysErr.value = (e as Error).message
-  }
-}
-
-async function loadAudit(): Promise<void> {
-  auditBusy.value = true
-  try {
-    const d = await api.get<{ audit: AuditRow[]; total: number; actions: string[] }>('/api/governance/audit', {
-      limit: 200,
-      q: auditQ.value.trim() || undefined,
-      action: auditAction.value || undefined,
-    })
-    auditRows.value = d.audit || []
-    auditTotal.value = typeof d.total === 'number' ? d.total : auditRows.value.length
-    if ((d.actions || []).length) auditActions.value = d.actions
-  } catch (e) {
-    toast('读取审计日志失败：' + (e as Error).message)
-    auditRows.value = []
-    auditTotal.value = 0
-  } finally {
-    auditBusy.value = false
   }
 }
 

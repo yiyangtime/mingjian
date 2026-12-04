@@ -6,10 +6,11 @@ import AppModal from '../../shared/components/AppModal.vue'
 import { api } from '../../shared/api'
 import { toast } from '../../shared/composables/toast'
 import { confirmAsk } from '../../shared/composables/confirm'
-import { DEFAULT_ACTOR, actorName, setActorName } from '../../shared/composables/identity'
+import { actorName } from '../../shared/composables/identity'
 import { session } from '../../shared/api/session'
 import ModelProfilesCard from './components/ModelProfilesCard.vue'
 import UserCard from './components/UserCard.vue'
+import ActorCard from './components/ActorCard.vue'
 import RegistryCard from './components/RegistryCard.vue'
 import PushCard from './components/PushCard.vue'
 import type { LlmConfig, Profile, Provider, TestResp } from './types'
@@ -29,8 +30,6 @@ const editOpen = ref(false)
 const editId = ref('')
 const editName = ref('')
 const form = reactive({ base: '', key: '', model: '', timeout: 90 })
-
-const actor = ref(actorName())
 
 const groups = computed(() => {
   const out: { name: string; items: Provider[] }[] = []
@@ -73,14 +72,6 @@ async function load(): Promise<void> {
   } finally {
     loading.value = false
   }
-}
-
-function saveActor(): void {
-  const v = actor.value.trim() || DEFAULT_ACTOR
-  actor.value = v
-  if (v === actorName()) return
-  setActorName(v)
-  toast('操作人已保存：' + v)
 }
 
 function resetForm(): void {
@@ -249,17 +240,7 @@ onMounted(() => {
 
     <UserCard v-if="session.enabled.value" />
 
-    <section v-if="!session.enabled.value" class="card who">
-      <div class="who-l">
-        <div class="who-k">操作人署名</div>
-      </div>
-      <input
-        v-model="actor" class="who-i" type="text" maxlength="24"
-        placeholder="姓名 / 部门"
-        @keydown.enter="saveActor" @blur="saveActor"
-      >
-      <button class="btn btn-ghost btn-sm" @click="saveActor">保存署名</button>
-    </section>
+    <ActorCard v-if="!session.enabled.value" />
 
     <ModelProfilesCard
       :profiles="profiles" :loading="loading" :error="cfgErr"
@@ -346,12 +327,6 @@ onMounted(() => {
 /* flex 间隙已经接管纵向节奏，页头只留 4px 就构成 20px 的视觉间距 */
 .wrap > :deep(.page-head) { margin-bottom: 4px; }
 
-/* 操作人署名 */
-.who { display: flex; align-items: center; gap: 14px; padding: 16px 20px; flex-wrap: wrap; }
-.who-l { flex: 1; min-width: 220px; }
-.who-k { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
-.who-i { width: 280px; }
-
 /* 新增 / 编辑弹窗 */
 .mform { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 20px; }
 .mform .frow:first-child { grid-column: span 2; }
@@ -371,7 +346,5 @@ onMounted(() => {
 
 @media (max-width: 640px) {
   .wrap { padding: 20px 16px 48px; }
-  .who { padding: 14px 16px; }
-  .who-i { width: 100%; }
 }
 </style>

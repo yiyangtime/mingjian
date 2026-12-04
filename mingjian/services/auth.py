@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -28,6 +29,41 @@ from ..infra import store
 ROLES = ("viewer", "analyst", "admin")
 ROLE_LABELS = {"viewer": "只读", "analyst": "分析师", "admin": "管理员"}
 ROLE_RANK = {"viewer": 1, "analyst": 2, "admin": 3}
+
+# 任务级授权：任务域与 API 前缀一一对应；空列表 = 未授权，scopes 缺省 = 全部
+TASK_SCOPES = {
+    "company": "企业洞察",
+    "policy": "政策雷达",
+    "competitor": "竞品追踪",
+    "metrics": "指标透视",
+    "research": "研究助理",
+    "governance": "运行治理",
+}
+_TASK_PREFIXES = (
+    ("/api/company", "company"),
+    ("/api/policy-radar", "policy"),
+    ("/api/competitor-tracking", "competitor"),
+    ("/api/metric-insight", "metrics"),
+    ("/api/research-assistant", "research"),
+    ("/api/governance", "governance"),
+)
+
+# 数据源级授权：采集通道与外部接口；空列表 = 不可用，scopes 缺省 = 全部
+SOURCE_SCOPES = {
+    "announcement": "巨潮公告",
+    "news": "资讯检索",
+    "gov": "政府站点",
+    "industry": "工商登记",
+}
+
+# 采集类任务（企业洞察 / 竞品追踪）至少需要一路公告或资讯通道
+INSIGHT_SOURCES = ("announcement", "news")
+
+
+def insight_ready(srcs) -> bool:
+    """数据源范围是否足以发起采集类任务；None 表示不限。"""
+    return srcs is None or any(s in srcs for s in INSIGHT_SOURCES)
+
 
 DEFAULT_ADMIN = "admin"
 DEFAULT_ADMIN_PASSWORD = "mingjian@2026"
@@ -102,9 +138,79 @@ def public_user(row: dict) -> dict:
         "avatar": row.get("avatar") or "",
         "role": role,
         "role_label": ROLE_LABELS.get(role, role),
+        "scopes": effective_scopes(row),
         "enabled": bool(row.get("enabled", 1)),
         "last_login_at": row.get("last_login_at") or "",
     }
+
+
+# ---------------------------------------------------------------- 任务与数据源授权
+
+def parse_scopes(raw) -> dict:
+    """容错读取：返回 {"tasks": list|None, "sources": list|None}，None 表示该层未限制。"""
+    if isinstance(raw, dict):
+        data = raw
+    else:
+        try:
+            data = json.loads(str(raw or "") or "{}")
+        except (TypeError, ValueError):
+            data = {}
+    if not isinstance(data, dict):
+        data = {}
+    out: dict = {}
+    for key, allowed in (("tasks", TASK_SCOPES), ("sources", SOURCE_SCOPES)):
+        val = data.get(key)
+        out[key] = ([str(x) for x in val if str(x) in allowed]
+                    if isinstance(val, list) else None)
+    return out
+
+
+def effective_scopes(row: dict) -> dict:
+    """用户对外可见的权限范围：管理员恒为全部；未配置的层视为全部。"""
+    if str(row.get("role") or "") == "admin":
+        return {"tasks": list(TASK_SCOPES), "sources": list(SOURCE_SCOPES)}
+    parsed = parse_scopes(row.get("scopes"))
+    return {
+        "tasks": parsed["tasks"] if parsed["tasks"] is not None else list(TASK_SCOPES),
+        "sources": (parsed["sources"] if parsed["sources"] is not None
+                    else list(SOURCE_SCOPES)),
+    }
+
+
+def task_scope(path: str) -> str | None:
+    """API 路径 → 任务域；配置类接口不由任务级授权管。"""
+    p = str(path or "")
+    for prefix, task in _TASK_PREFIXES:
+        if p == prefix or p.startswith(prefix + "/"):
+            return task
+    return None
+
+
+def task_allowed(user: dict, task: str) -> bool:
+    if str(user.get("role") or "") == "admin":
+        return True
+    return task in effective_scopes(user)["tasks"]
+
+
+def _clean_scopes(value, role: str) -> str:
+    """校验并规范化权限范围；管理员不落限制（恒为全部）。"""
+    if role == "admin":
+        return ""
+    data = value if isinstance(value, dict) else {}
+    out: dict = {}
+    for key, allowed, label in (("tasks", TASK_SCOPES, "任务权限"),
+                                ("sources", SOURCE_SCOPES, "数据源权限")):
+        raw = data.get(key)
+        if not isinstance(raw, list):
+            raise ValueError(f"{label}格式不合法")
+        unknown = [str(x) for x in raw if str(x) not in allowed]
+        if unknown:
+            raise ValueError(f"未知的{label}：{'、'.join(unknown[:3])}")
+        picked = {str(x) for x in raw}
+        out[key] = [k for k in allowed if k in picked]
+    if not out["tasks"]:
+        raise ValueError("至少保留一项任务权限")
+    return json.dumps(out, ensure_ascii=False)
 
 
 # ---------------------------------------------------------------- 角色
@@ -247,11 +353,14 @@ def create_user(data: dict) -> dict:
         raise ValueError("用户名已存在")
     password = _clean_password(str(data.get("password") or ""))
     role = _clean_role(str(data.get("role") or "analyst"))
+    scopes = _clean_scopes(
+        data.get("scopes"), role) if "scopes" in data else ""
     row = {
         "id": "U" + uuid.uuid4().hex[:12],
         "username": username,
         "name": str(data.get("name") or "").strip() or username,
         "role": role,
+        "scopes": scopes,
         "password_hash": hash_password(password),
         "enabled": bool(data.get("enabled", True)),
     }
@@ -282,6 +391,10 @@ def save_user(data: dict, by_id: str = "") -> dict:
                or row.get("username") or "").strip()
     fields: dict = {"name": name or row["username"], "role": role,
                     "enabled": 1 if enabled else 0}
+    if "scopes" in data:
+        fields["scopes"] = _clean_scopes(data.get("scopes"), role)
+    elif role == "admin":
+        fields["scopes"] = ""          # 提为管理员即恢复全部权限，避免降级后残留旧限制
     password = str(data.get("password") or "")
     if password:
         fields["password_hash"] = hash_password(_clean_password(password))

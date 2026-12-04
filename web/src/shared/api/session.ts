@@ -6,6 +6,11 @@
 import { ref } from 'vue'
 import { api } from './http'
 
+export interface ScopeSet {
+  tasks: string[]
+  sources: string[]
+}
+
 export interface SessionUser {
   id: string
   username: string
@@ -13,6 +18,7 @@ export interface SessionUser {
   avatar?: string
   role: 'viewer' | 'analyst' | 'admin'
   role_label?: string
+  scopes?: ScopeSet
   enabled?: boolean
   last_login_at?: string
 }
@@ -37,6 +43,27 @@ export function setUser(user: SessionUser | null): void {
 export function clearUser(): void {
   session.user.value = null
   session.loaded = true
+}
+
+/** 任务级授权：未登录 / 关闭鉴权 / 旧版接口无 scopes 时一律放行。 */
+export function taskAllowed(task: string): boolean {
+  const user = session.user.value
+  if (!session.enabled.value || !user) return true
+  return !user.scopes || user.scopes.tasks.includes(task)
+}
+
+/** 导航顺序：登录后落到第一个有权限的任务页。 */
+export const TASK_ROUTES: { path: string; task: string }[] = [
+  { path: '/', task: 'company' },
+  { path: '/policy-radar', task: 'policy' },
+  { path: '/competitor-tracking', task: 'competitor' },
+  { path: '/metric-insight', task: 'metrics' },
+  { path: '/research-assistant', task: 'research' },
+  { path: '/governance', task: 'governance' },
+]
+
+export function firstAllowedPath(): string {
+  return TASK_ROUTES.find((r) => taskAllowed(r.task))?.path || '/login'
 }
 
 /** 拉一次会话状态；已加载过就直接复用，登录/退出后由 setUser 覆盖。 */

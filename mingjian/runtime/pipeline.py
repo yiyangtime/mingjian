@@ -38,7 +38,7 @@ class Cancelled(RuntimeError):
 
 
 class NeedInput(RuntimeError):
-    """自动采集未取得任何材料：停在等待人工补充链接，补充后从第 3 步继续。
+    """自动采集未取得任何材料：停在等待人工补料，补充链接或文件后从第 3 步继续。
 
     外部网页可访问性是本项目的第一大不确定性；把「等待人工补料」做成
     一等状态，而不是让运行直接失败或产出空报告。
@@ -133,7 +133,7 @@ class Pipeline:
             raise
         except NeedInput as e:
             self.stats["elapsed_sec"] = round(time.time() - t0, 1)
-            self._log(f"{e}；补充链接后从第 3 步继续", "warn")
+            self._log(f"{e}；补充链接或文件后从第 3 步继续", "warn")
             store.finish_run(self.run_id, "waiting_input", self.stats, str(e))
             raise
         except Exception as e:
@@ -261,6 +261,10 @@ class Pipeline:
             market=ent.get("market", ""), resolved_by=ent.get("resolved_by", ""),
         )
         params = self.cfg.to_dict()
+        # cfg.sources 是运行期附加字段，不在 dataclass 里；落库时要显式带上，
+        # 否则第 1 步会冲掉发起 / 定时任务写入的数据源范围
+        if isinstance(getattr(self.cfg, "sources", None), list):
+            params["sources"] = list(self.cfg.sources)
         params["event_rules_version"] = self.event_rules_version or EX.active_version()
         params["search_terms_version"] = self.search_terms_version or ST.active_version()
         store.create_run(self.run_id, self.entity_key, self.company, params)
@@ -274,12 +278,22 @@ class Pipeline:
         return {n for n in ns if n}
 
     # ---- 2. 采集 ----
+    def _allows(self, source: str) -> bool:
+        """数据源级授权：cfg.sources 缺省表示全部可用。"""
+        val = getattr(self.cfg, "sources", None)
+        return not isinstance(val, (list, tuple, set)) or source in val
+
     def _s2_collect(self) -> None:
         self._step(2, "多源采集", "start")
         ent = self.entity
         trace: dict = {}
+        ann_on, news_on = self._allows("announcement"), self._allows("news")
+        if not ann_on and not news_on:
+            raise ValueError("未授权的采集数据源：公告与资讯均不可用")
 
         def collect_anns() -> tuple[list[dict] | None, str]:
+            if not ann_on:
+                return None, ""
             if not ent.get("code"):
                 return None, ""
             try:
@@ -290,6 +304,8 @@ class Pipeline:
                 return [], f"{type(e).__name__}: {e}"
 
         def collect_news() -> tuple[list[dict], str]:
+            if not news_on:
+                return [], ""
             try:
                 rows = eastmoney.news_bundle(
                     self.company, ent.get("short_name") or self.company,
@@ -305,14 +321,18 @@ class Pipeline:
             anns, ann_err = f_ann.result()
             news, news_err = f_news.result()
 
-        if ann_err:
+        if not ann_on:
+            self._log("公告采集：未授权，已跳过", "warn")
+        elif ann_err:
             self.errors.append(f"公告采集失败：{ann_err}")
             self._log(f"公告采集失败：{ann_err.split(':')[0]}", "warn")
         elif anns is not None:
             self._log(f"巨潮公告：取得 {len(anns)} 条（近 {self.cfg.days} 天）")
         anns = anns or []
 
-        if news_err:
+        if not news_on:
+            self._log("资讯检索：未授权，已跳过", "warn")
+        elif news_err:
             self.errors.append(f"资讯采集失败：{news_err}")
             self._log(f"资讯采集失败：{news_err.split(':')[0]}", "warn")
         else:

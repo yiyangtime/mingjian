@@ -6,8 +6,10 @@ import time
 
 from fastapi import APIRouter, Body, HTTPException
 
+from ...core import identity
 from ...infra import scheduler, store
 from ...runtime import jobs, research
+from ...services import auth as authsvc
 
 router = APIRouter(tags=["运行治理"])
 
@@ -33,11 +35,13 @@ def _save_schedule_body(data: dict) -> dict:
     scheduler.validate(spec)
 
     if kind == "compare":
-        names = [str(c).strip() for c in (params.get("companies") or []) if str(c).strip()]
+        names = [str(c).strip()
+                 for c in (params.get("companies") or []) if str(c).strip()]
         if len(names) < 2:
             raise ValueError("竞品追踪至少需要两家公司")
         params = {**params, "companies": names[:6]}
-        default_name = " · ".join(names[:3]) + (" 等" if len(names) > 3 else "") + " 竞品追踪报告"
+        default_name = " · ".join(
+            names[:3]) + (" 等" if len(names) > 3 else "") + " 竞品追踪报告"
     elif kind == "research":
         # 模板与参数走研究任务同一套校验，定时定义不会绕过白名单
         template = str(params.get("template") or "").strip()
@@ -46,7 +50,8 @@ def _save_schedule_body(data: dict) -> dict:
             raise ValueError("research 的 args 必须是对象")
         tpl, norm = research.normalize(template, args)
         params = {"template": template, "args": norm}
-        probe = norm.get("company") or norm.get("keyword") or norm.get("products") or ""
+        probe = norm.get("company") or norm.get(
+            "keyword") or norm.get("products") or ""
         default_name = tpl["title"] + (f" · {probe}" if probe else "")
     else:
         company = str(params.get("company") or "").strip()
@@ -54,6 +59,16 @@ def _save_schedule_body(data: dict) -> dict:
             raise ValueError("请提供公司名称")
         params = {**params, "company": company}
         default_name = company + " 企业洞察"
+
+    if kind in ("run", "compare"):
+        # 数据源级授权随定时定义落库：定时触发时不带请求上下文，不能临场补
+        srcs = identity.sources()
+        if srcs is not None:
+            if not srcs:
+                raise ValueError("该账号没有可用的数据源")
+            if not authsvc.insight_ready(srcs):
+                raise ValueError("企业洞察与竞品追踪需要公告或资讯数据源")
+            params = {**params, "sources": srcs}
 
     sid = str(data.get("id") or "").strip()
     if not sid:
@@ -121,6 +136,26 @@ def run_schedule(data: dict | None = Body(default=None)):
     s = store.get_schedule((data.get("id") or "").strip())
     if not s:
         raise HTTPException(404, "找不到该定时任务")
+    # 手动触发沿用创建时的数据源范围，但不得超出当前账号的授权
+    if s.get("kind") in ("run", "compare"):
+        srcs = identity.sources()
+        if srcs is not None:
+            params = s.get("params") or {}
+            stored = params.get("sources")
+            if isinstance(stored, list):
+                narrowed = [x for x in stored if x in srcs]
+                if not narrowed:
+                    raise HTTPException(403, "权限不足：该任务使用的数据源不在当前账号范围内")
+                s["params"] = {**params, "sources": narrowed}
+            elif not srcs:
+                raise HTTPException(403, "权限不足：该账号没有可用的数据源")
+            else:
+                s["params"] = {**params, "sources": srcs}
+    # 历史定时定义可能只存了政府 / 工商源，触发前直接拒绝，不让作业跑到采集步才失败
+    final_srcs = (s.get("params") or {}).get("sources")
+    if s.get("kind") in ("run", "compare") and isinstance(final_srcs, list) \
+            and not authsvc.insight_ready(final_srcs):
+        raise HTTPException(403, "权限不足：该定时任务没有公告或资讯数据源")
     s["_manual"] = True           # 页面手动触发：最近运行方式记为 manual
     try:
         rid = jobs._start_scheduled(s)

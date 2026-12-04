@@ -42,7 +42,8 @@ ALLOWED = {
 }
 
 # 包根只放装配与入口；新增业务代码必须选择层，不能继续堆在根上
-ROOT_WHITELIST = {"__init__.py", "__main__.py", "cli.py", "config.py", "server.py"}
+ROOT_WHITELIST = {"__init__.py", "__main__.py",
+                  "cli.py", "config.py", "server.py"}
 
 
 def _module_name(path: pathlib.Path) -> str:
@@ -69,9 +70,11 @@ def _imported_modules(path: pathlib.Path) -> list[tuple[str, int]]:
         if isinstance(node, ast.ImportFrom):
             if node.level:                      # from ..infra import store
                 base = pkg[: len(pkg) - (node.level - 1)]
-                target = ".".join(base + ([node.module] if node.module else []))
+                target = ".".join(
+                    base + ([node.module] if node.module else []))
                 for alias in node.names:
-                    out.append((f"{target}.{alias.name}" if target else alias.name, node.lineno))
+                    out.append(
+                        (f"{target}.{alias.name}" if target else alias.name, node.lineno))
             elif node.module and node.module.split(".")[0] == "mingjian":
                 out.append((node.module, node.lineno))
                 for alias in node.names:        # from mingjian.infra import store
@@ -86,7 +89,8 @@ def _imported_modules(path: pathlib.Path) -> list[tuple[str, int]]:
 def check_backend_layers() -> None:
     for path in PKG.iterdir():
         if path.suffix == ".py" and path.name not in ROOT_WHITELIST:
-            fail(f"包根不允许放业务模块：mingjian/{path.name}，请归入 core/infra/services/runtime/api")
+            fail(
+                f"包根不允许放业务模块：mingjian/{path.name}，请归入 core/infra/services/runtime/api")
 
     for path in sorted(PKG.rglob("*.py")):
         if "__pycache__" in path.parts:
@@ -139,7 +143,8 @@ def check_routes() -> None:
 
 # ---------------------------------------------------------------- 前端分层
 
-IMPORT_RE = re.compile(r"""(?:from\s+|import\s*\(\s*|import\s+)['"]([^'"]+)['"]""")
+IMPORT_RE = re.compile(
+    r"""(?:from\s+|import\s*\(\s*|import\s+)['"]([^'"]+)['"]""")
 FETCH_RE = re.compile(r"\bfetch\s*\(|XMLHttpRequest")
 
 
@@ -167,7 +172,8 @@ def check_frontend_layers() -> None:
         for spec in IMPORT_RE.findall(text):
             if not spec.startswith("."):
                 continue                        # 第三方包（vue / vue-router）不参与分层
-            target = posixpath.normpath(posixpath.join(rel.parent.as_posix(), spec))
+            target = posixpath.normpath(
+                posixpath.join(rel.parent.as_posix(), spec))
             if target.startswith(".."):
                 continue                        # 指向 src 之外（如 node_modules 别名），不归分层管
             parts = tuple(target.split("/"))
@@ -218,7 +224,8 @@ def check_import_targets() -> None:
                         continue
                     target = ".".join(base + [alias.name])
                     if not _module_exists(target):
-                        fail(f"{_module_name(path)}:{node.lineno} import 目标不存在：{target}")
+                        fail(
+                            f"{_module_name(path)}:{node.lineno} import 目标不存在：{target}")
 
 
 # ---------------------------------------------------------------- 视图体积
@@ -228,12 +235,12 @@ def check_import_targets() -> None:
 VIEW_BUDGET = {
     "agent/AgentView.vue": 500,
     "auth/LoginView.vue": 200,
-    "company/CompanyView.vue": 1245,
+    "company/CompanyView.vue": 1219,
     "competitor/CompetitorView.vue": 1245,
     "metrics/MetricsView.vue": 890,
     "policy/PolicyView.vue": 1265,
-    "settings/SettingsView.vue": 370,
-    "system/SystemView.vue": 90,
+    "settings/SettingsView.vue": 350,
+    "system/SystemView.vue": 74,
 }
 
 

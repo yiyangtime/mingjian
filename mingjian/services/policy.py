@@ -46,7 +46,8 @@ NOISE = ["各地级以上市", "各地级市", "各设区市", "各省辖市", "
 DATE_RE = re.compile(
     r"(20\d{2})\s*[年\.\-\/]\s*(\d{1,2})\s*[月\.\-\/]\s*(\d{1,2})\s*日?")
 
-SUPPORTED = (".pdf", ".docx", ".txt", ".md", ".html", ".htm", ".xlsx")
+SUPPORTED = (".pdf", ".docx", ".txt", ".md",
+             ".markdown", ".html", ".htm", ".xlsx")
 
 
 # ---------------------------------------------------------------- 文本读取
@@ -144,7 +145,8 @@ def _read_pdf(data: bytes) -> tuple[list[str], str]:
 
 
 # Excel 内置日期格式编号（14-22、27-36、45-47、50-58），自定义格式再按格式串判断
-_XLSX_DATE_IDS = set(range(14, 23)) | set(range(27, 37)) | set(range(45, 48)) | set(range(50, 59))
+_XLSX_DATE_IDS = set(range(14, 23)) | set(
+    range(27, 37)) | set(range(45, 48)) | set(range(50, 59))
 
 
 def _xlsx_shared(z: zipfile.ZipFile) -> list[str]:
@@ -318,7 +320,8 @@ def parse_xlsx(name: str, data: bytes) -> list[dict]:
             text = "\n".join(pairs)
             if len(re.sub(r"\s", "", text)) < 8:
                 continue
-            doc = parse_text(f"{name}·{sheet}第{ri}行", text, note=f"xlsx·{sheet}")
+            doc = parse_text(f"{name}·{sheet}第{ri}行",
+                             text, note=f"xlsx·{sheet}")
             title = row[key_col] if 0 <= key_col < len(row) else ""
             doc["name"] = title or f"{name}·第{ri}行"
             doc["type"] = "XLSX"
@@ -531,7 +534,8 @@ def pick_industry(text: str):
 
 
 def pick_support(text: str):
-    seg = [s for s, _ in sents(text) if re.search(r"补助|补贴|奖励|奖补|资助|贴息|返还|补偿", s)]
+    seg = [s for s, _ in sents(text) if re.search(
+        r"补助|补贴|奖励|奖补|资助|贴息|返还|补偿", s)]
     if not seg:
         return None
 

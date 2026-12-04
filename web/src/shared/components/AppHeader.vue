@@ -5,7 +5,7 @@ import AvatarDialog from './AvatarDialog.vue'
 import NavIcon from './NavIcon.vue'
 import type { NavIconName } from './navIcons'
 import { api } from '../api'
-import { clearUser, session, setUser } from '../api/session'
+import { clearUser, roleAtLeast, session, setUser, taskAllowed } from '../api/session'
 import type { SessionUser } from '../api/session'
 import { toast } from '../composables/toast'
 import { fileToAvatar } from '../lib/avatar'
@@ -18,16 +18,22 @@ defineProps<{
 
 const route = useRoute()
 
-// 导航只有一份定义：改名改这里，所有页面自动一致
-const items: { to: string; label: string; icon: NavIconName }[] = [
-  { to: '/', label: '企业洞察', icon: 'company' },
-  { to: '/policy-radar', label: '政策雷达', icon: 'policy' },
-  { to: '/competitor-tracking', label: '竞品追踪', icon: 'competitor' },
-  { to: '/metric-insight', label: '指标透视', icon: 'metrics' },
-  { to: '/research-assistant', label: '研究助理', icon: 'agent' },
-  { to: '/governance', label: '运行治理', icon: 'monitor' },
-  { to: '/access-center', label: '接入中心', icon: 'settings' },
+// 导航只有一份定义：改名改这里，所有页面自动一致；task 对应任务级授权
+const items: { to: string; label: string; icon: NavIconName; task?: string; admin?: boolean }[] = [
+  { to: '/', label: '企业洞察', icon: 'company', task: 'company' },
+  { to: '/policy-radar', label: '政策雷达', icon: 'policy', task: 'policy' },
+  { to: '/competitor-tracking', label: '竞品追踪', icon: 'competitor', task: 'competitor' },
+  { to: '/metric-insight', label: '指标透视', icon: 'metrics', task: 'metrics' },
+  { to: '/research-assistant', label: '研究助理', icon: 'agent', task: 'research' },
+  { to: '/governance', label: '运行治理', icon: 'monitor', task: 'governance' },
+  { to: '/access-center', label: '接入中心', icon: 'settings', admin: true },
 ]
+
+const navItems = computed(() => items.filter((it) => {
+  if (it.admin && session.user.value && !roleAtLeast(session.user.value.role, 'admin')) return false
+  if (it.task && !taskAllowed(it.task)) return false
+  return true
+}))
 
 const path = computed(() => route.path)
 const user = computed(() => session.user.value)
@@ -128,7 +134,7 @@ onBeforeUnmount(() => {
       </div>
       <nav class="nav">
         <RouterLink
-          v-for="it in items" :key="it.to" :to="it.to"
+          v-for="it in navItems" :key="it.to" :to="it.to"
           :class="{ on: isOn(it.to) }"
         >
           <NavIcon :name="it.icon" />
