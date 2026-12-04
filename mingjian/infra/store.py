@@ -1,6 +1,6 @@
 """
 持久层。默认连本地 SQLite，可通过 db_url 切到 PostgreSQL / MySQL：
-十三张表对应需求文档里"可追溯"的最小集合：
+十八张表对应需求文档里"可追溯"的最小集合：
 
 entities    公司实体（一次解析，长期复用）
 runs        每次运行的元信息（谁、何时、参数、统计）
@@ -16,6 +16,8 @@ memory      跨运行记忆（事实摘要、判断口径、偏好），带引�
 settings    运行期配置（模型接入等），值为 JSON 原文
 users       登录用户（角色：只读 / 分析师 / 管理员），口令只存摘要
 sessions    登录会话（只存令牌摘要与过期时间，cookie 里才是原文）
+watch_targets   页面监控目标（URL / 选择器 / 频率）
+watch_snapshots 监控快照（只在建基线或变化时落一条）
 
 关键约束：facts 必须挂 doc_id，documents 必须留 url。没有来源的事实不入库。
 """
@@ -79,6 +81,7 @@ CREATE TABLE IF NOT EXISTS documents (
   published_at TEXT,
   body TEXT,
   evidence_level TEXT,           -- full / snippet / title
+  content_hash TEXT,             -- 正文指纹：判断材料是否发生变化
   fetched_at TEXT,
   extra TEXT
 );
@@ -94,6 +97,9 @@ CREATE TABLE IF NOT EXISTS facts (
   type_label TEXT,
   statement TEXT,
   evidence_quote TEXT,
+  quote_start INTEGER,           -- 证据句在正文中的字符区间；无正文时为空
+  quote_end INTEGER,
+  page_no INTEGER,               -- 页码：仅分页来源（人工上传文件）可得
   amount TEXT,
   event_date TEXT,
   confidence REAL,
@@ -249,6 +255,38 @@ CREATE TABLE IF NOT EXISTS sessions (
   user_agent TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_session_user ON sessions(user_id);
+
+CREATE TABLE IF NOT EXISTS watch_targets (
+  id TEXT PRIMARY KEY,
+  entity_key TEXT NOT NULL,
+  company TEXT,
+  url TEXT NOT NULL,
+  selector TEXT,                 -- 可选，CSS 子集：tag / #id / .class
+  interval_min INTEGER DEFAULT 1440,
+  keywords TEXT,
+  enabled INTEGER DEFAULT 1,
+  next_run_at TEXT,
+  last_run_at TEXT,
+  last_status TEXT,              -- baseline / unchanged / changed / error
+  last_error TEXT,
+  created_at TEXT,
+  updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_watch_entity ON watch_targets(entity_key);
+CREATE INDEX IF NOT EXISTS idx_watch_next ON watch_targets(enabled, next_run_at);
+
+CREATE TABLE IF NOT EXISTS watch_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  target_id TEXT NOT NULL,
+  run_at TEXT,
+  content_hash TEXT,
+  title TEXT,
+  excerpt TEXT,
+  diff_excerpt TEXT,
+  changed INTEGER DEFAULT 0,
+  note TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_watch_snap_target ON watch_snapshots(target_id);
 """
 
 
@@ -288,7 +326,9 @@ def ddl_statements() -> list[str]:
 _PATCH_COLUMNS = {
     "companies": (("website", "TEXT"),),
     "runs": (("judgments", "TEXT"),),
-    "facts": (("conflict", "INTEGER DEFAULT 0"), ("conflict_note", "TEXT")),
+    "documents": (("content_hash", "TEXT"),),
+    "facts": (("conflict", "INTEGER DEFAULT 0"), ("conflict_note", "TEXT"),
+              ("quote_start", "INTEGER"), ("quote_end", "INTEGER"), ("page_no", "INTEGER")),
     "research_tasks": (("source", "TEXT"),),
     "schedules": (("last_run_mode", "TEXT"),),
     "users": (("avatar", "TEXT"), ("scopes", "TEXT")),
@@ -825,7 +865,35 @@ def clear_cancel(ident: str) -> None:
 # ---------------- documents ----------------
 
 _DOC_COLS = ("id", "run_id", "entity_key", "kind", "title", "url", "source",
-             "published_at", "body", "evidence_level", "fetched_at", "extra")
+             "published_at", "body", "evidence_level", "content_hash", "fetched_at", "extra")
+
+
+def _doc_row(row) -> dict | None:
+    if not row:
+        return None
+    d = dict(row)
+    try:
+        d["extra"] = json.loads(d.get("extra") or "{}")
+    except Exception:
+        d["extra"] = {}
+    return d
+
+
+def get_document(doc_id: str) -> dict | None:
+    """按材料 id 取一行（id 由 URL 哈希而来，跨运行复用同一行）。"""
+    if not doc_id:
+        return None
+    return _doc_row(conn().execute(
+        "SELECT * FROM documents WHERE id=?", (doc_id,)).fetchone())
+
+
+def doc_by_url(url: str) -> dict | None:
+    """最近一次抓到正文的同 URL 材料，供指纹比对与证据定位复用。"""
+    if not url:
+        return None
+    return _doc_row(conn().execute(
+        "SELECT * FROM documents WHERE url=? AND body<>'' ORDER BY fetched_at DESC LIMIT 1",
+        (url,)).fetchone())
 
 
 def add_document(doc: dict) -> None:
@@ -847,6 +915,7 @@ def add_documents(docs: list[dict]) -> None:
                  doc.get("url", ""), doc.get(
                      "source", ""), doc.get("published_at", ""),
                  doc.get("body", ""), doc.get("evidence_level", "title"),
+                 doc.get("content_hash", ""),
                  doc.get("fetched_at", now()),
                  json.dumps(doc.get("extra") or {}, ensure_ascii=False)))
 
@@ -854,7 +923,8 @@ def add_documents(docs: list[dict]) -> None:
 def docs_of_run(run_id: str):
     rows = conn().execute(
         "SELECT * FROM documents WHERE run_id=? ORDER BY published_at DESC", (run_id,)).fetchall()
-    return [dict(r) for r in rows]
+    # 与 get_document 同口径：extra 在库里是 JSON 文本，读出来统一成字典
+    return [d for d in (_doc_row(r) for r in rows) if d]
 
 
 def clear_documents(run_id: str) -> None:
@@ -871,7 +941,8 @@ def facts_of_run(run_id: str):
 
 
 _FACT_COLS = ("id", "run_id", "entity_key", "doc_id", "type", "type_label", "statement",
-              "evidence_quote", "amount", "event_date", "confidence", "dedupe_key",
+              "evidence_quote", "quote_start", "quote_end", "page_no", "amount",
+              "event_date", "confidence", "dedupe_key",
               "corroboration", "conflict", "conflict_note", "created_at")
 
 
@@ -891,6 +962,10 @@ def save_facts(run_id: str, entity_key: str, facts: list[dict]) -> None:
                 (fid, run_id, entity_key, f.get("doc_id", ""), f.get("type", ""),
                  f.get("type_label", ""), f.get(
                      "statement", ""), f.get("evidence_quote", ""),
+                 f.get("quote_start") if f.get(
+                     "quote_start") is not None else -1,
+                 f.get("quote_end") if f.get("quote_end") is not None else -1,
+                 f.get("page_no") if f.get("page_no") is not None else 0,
                  f.get("amount", ""), f.get(
                      "event_date", ""), f.get("confidence", 0),
                  f.get("dedupe_key", ""), f.get("corroboration", 1),
@@ -948,6 +1023,108 @@ def docs_with_fact_state(limit: int = 200, entity_key: str = "",
 def clear_facts(run_id: str) -> None:
     with tx() as c:
         c.execute("DELETE FROM facts WHERE run_id=?", (run_id,))
+
+
+# ---------------- watch ----------------
+
+_WATCH_COLS = ("id", "entity_key", "company", "url", "selector", "interval_min",
+               "keywords", "enabled", "next_run_at", "last_run_at", "last_status",
+               "last_error", "created_at", "updated_at")
+_WATCH_EDITABLE = {"company", "url", "selector", "interval_min", "keywords",
+                   "enabled", "next_run_at", "last_run_at", "last_status", "last_error",
+                   "updated_at"}
+
+
+def watch_targets(entity_key: str = "", enabled_only: bool = False):
+    sql = "SELECT * FROM watch_targets"
+    where: list[str] = []
+    args: list = []
+    if entity_key:
+        where.append("entity_key=?")
+        args.append(entity_key)
+    if enabled_only:
+        where.append("enabled=1")
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    rows = conn().execute(sql + " ORDER BY created_at DESC", tuple(args)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def get_watch_target(tid: str):
+    row = conn().execute(
+        "SELECT * FROM watch_targets WHERE id=?", (tid,)).fetchone()
+    return dict(row) if row else None
+
+
+def add_watch_target(t: dict) -> None:
+    with tx() as c:
+        c.execute(
+            dbmod.upsert_sql("watch_targets", _WATCH_COLS, ("id",), c.dialect),
+            tuple(t.get(k) for k in _WATCH_COLS))
+
+
+def update_watch_target(tid: str, fields: dict) -> None:
+    cols = [k for k in fields if k in _WATCH_EDITABLE]
+    if not cols:
+        return
+    with tx() as c:
+        sets = ", ".join(f"{k}=?" for k in cols)
+        c.execute(f"UPDATE watch_targets SET {sets} WHERE id=?",
+                  tuple(fields[k] for k in cols) + (tid,))
+
+
+def delete_watch_target(tid: str) -> None:
+    with tx() as c:
+        c.execute("DELETE FROM watch_snapshots WHERE target_id=?", (tid,))
+        c.execute("DELETE FROM watch_targets WHERE id=?", (tid,))
+
+
+def due_watch_targets(now_text: str):
+    rows = conn().execute(
+        "SELECT * FROM watch_targets WHERE enabled=1 AND next_run_at<>'' AND next_run_at<=? "
+        "ORDER BY next_run_at LIMIT 20", (now_text,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def claim_watch_target(tid: str, expect_next: str, next_run: str, now_text: str) -> bool:
+    """条件更新领取：多副本同时到期时只有一个进程能推进 next_run_at。"""
+    with tx() as c:
+        cur = c.execute(
+            "UPDATE watch_targets SET next_run_at=?, last_run_at=?, last_status='checking', "
+            "updated_at=? WHERE id=? AND next_run_at=?",
+            (next_run, now_text, now_text, tid, expect_next))
+        return int(getattr(cur, "rowcount", 0) or 0) > 0
+
+
+def finish_watch_target(tid: str, status: str, error: str = "") -> None:
+    with tx() as c:
+        c.execute("UPDATE watch_targets SET last_status=?, last_error=?, updated_at=? WHERE id=?",
+                  (status, error[:400], now(), tid))
+
+
+def add_watch_snapshot(s: dict) -> None:
+    with tx() as c:
+        c.execute(
+            "INSERT INTO watch_snapshots (target_id, run_at, content_hash, title, excerpt, "
+            "diff_excerpt, changed, note) VALUES (?,?,?,?,?,?,?,?)",
+            (s.get("target_id", ""), s.get("run_at", now()), s.get("content_hash", ""),
+             s.get("title", ""), s.get(
+                 "excerpt", ""), s.get("diff_excerpt", ""),
+             int(s.get("changed") or 0), s.get("note", "")))
+
+
+def watch_snapshots(tid: str, limit: int = 20):
+    rows = conn().execute(
+        "SELECT * FROM watch_snapshots WHERE target_id=? ORDER BY id DESC LIMIT ?",
+        (tid, max(1, int(limit)))).fetchall()
+    return [dict(r) for r in rows]
+
+
+def last_watch_snapshot(tid: str):
+    row = conn().execute(
+        "SELECT * FROM watch_snapshots WHERE target_id=? ORDER BY id DESC LIMIT 1",
+        (tid,)).fetchone()
+    return dict(row) if row else None
 
 
 # ---------------- snapshots ----------------

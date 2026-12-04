@@ -74,10 +74,15 @@ def _file_docs(rid: str, entity_key: str, files: list) -> tuple[list[dict], list
         except Exception as e:
             skipped.append(f"{name}：{type(e).__name__}: {e}")
             continue
-        text = "\n\n".join(p.strip() for p in pages if p and p.strip()).strip()
+        parts = [p.strip() for p in pages if p and p.strip()]
+        text = "\n\n".join(parts).strip()
         if not text:
             skipped.append(f"{name}：没有读到正文")
             continue
+        offsets, pos = [], 0
+        for part in parts:
+            offsets.append(pos)
+            pos += len(part) + 2
         docs.append({
             "id": "D" + hashlib.md5(f"{rid}|{name}".encode("utf-8", "ignore")).hexdigest()[:10],
             "run_id": rid, "entity_key": entity_key,
@@ -85,6 +90,7 @@ def _file_docs(rid: str, entity_key: str, files: list) -> tuple[list[dict], list
             "source": "人工补充", "published_at": "",
             "fetched_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             "evidence_level": "full", "body": text[:500_000],
+            "extra": {"page_offsets": offsets},
         })
     return docs, skipped
 
@@ -217,6 +223,22 @@ def get_facts(rid: str):
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="facts_{rid}.csv"'},
     )
+
+
+@router.get("/api/company/doc/{doc_id}")
+def get_doc(doc_id: str):
+    """材料正文：供事实「查看原文」定位与高亮；不存在的材料返回 404。"""
+    doc = store.get_document(doc_id)
+    if not doc:
+        raise HTTPException(404, "找不到该材料")
+    return {
+        "id": doc["id"], "title": doc.get("title") or "",
+        "url": doc.get("url") or "", "source": doc.get("source") or "",
+        "kind": doc.get("kind") or "", "published_at": doc.get("published_at") or "",
+        "evidence_level": doc.get("evidence_level") or "",
+        "content_hash": doc.get("content_hash") or "",
+        "body": doc.get("body") or "",
+    }
 
 
 @router.get("/api/company/judgments/{rid}")

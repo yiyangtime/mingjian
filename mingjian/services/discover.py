@@ -151,7 +151,8 @@ def _quote(blob: str, name: str, width: int = 70) -> str:
 
 def _terms(products: str, region: str) -> list[str]:
     """产品字段（逗号/顿号分隔）+ 地区 → 检索词组合。产品词优先，最多 3 组。"""
-    ps = [p.strip() for p in re.split(r"[，,、/;；\s]+", products or "") if len(p.strip()) >= 2]
+    ps = [p.strip() for p in re.split(r"[，,、/;；\s]+",
+                                      products or "") if len(p.strip()) >= 2]
     ps = ps[:3]
     qs = []
     for p in ps:
@@ -179,7 +180,8 @@ def find(products: str, region: str = "", days: int = 180, limit: int = 12,
                 "notes": ["未填写主营产品：没有品类词就无法从公开资讯里反查同业"]}
 
     ex = {x.strip() for x in (exclude or []) if x and x.strip()}
-    terms = [p for p in re.split(r"[，,、/;；\s]+", products or "") if len(p) >= 2]
+    terms = [p for p in re.split(
+        r"[，,、/;；\s]+", products or "") if len(p) >= 2]
 
     # 1) 检索：拿候选文章（检索接口给的是短摘要，企业名多在正文里）
     docs: list[dict] = []
@@ -226,17 +228,19 @@ def find(products: str, region: str = "", days: int = 180, limit: int = 12,
             noisy += 1
     # 截断前先按相关度排：标题就带品类词的比只在摘要里带的可信得多。
     # 不排序直接截断，会把排在后面的真对手挤掉（目标常出现在第 2、3 页）。
-    pool.sort(key=lambda d: 0 if any(t in (d.get("title") or "") for t in terms) else 1)
+    pool.sort(key=lambda d: 0 if any(t in (d.get("title") or "")
+              for t in terms) else 1)
     pool = pool[:max_docs]
     emit({"type": "log", "level": "info",
           "msg": f"线索检索：{len(qs)} 组词，扫 {scanned} 篇，"
-                 f"剔掉行情/聚合稿 {noisy} 篇，品类相关 {len(pool)} 篇"})
+          f"剔掉行情/聚合稿 {noisy} 篇，品类相关 {len(pool)} 篇"})
 
     # 3) 正文抓取：企业名几乎只在正文里出现，只看摘要会误判成「没有」
     from concurrent.futures import ThreadPoolExecutor
 
     from ..core import net
-    from ..core.textproc import extract_main, page_title
+    from ..core.textproc import page_title
+    from . import bodytext
 
     def body_of(d: dict) -> str:
         u = d.get("url") or ""
@@ -244,7 +248,7 @@ def find(products: str, region: str = "", days: int = 180, limit: int = 12,
             return ""
         try:
             html = net.fetch(u, timeout=12).text
-            return extract_main(html, page_title(html))
+            return bodytext.extract(html, page_title(html))[0]
         except Exception:
             return ""
 
@@ -261,7 +265,8 @@ def find(products: str, region: str = "", days: int = 180, limit: int = 12,
             failed += 1
         title = d.get("title") or ""
         blob = title + " " + (d.get("body") or "") + " " + body
-        names = {n for n in extract_names(blob) if not any(x and (x in n or n in x) for x in ex)}
+        names = {n for n in extract_names(blob) if not any(
+            x and (x in n or n in x) for x in ex)}
         for s in title_subjects(title):
             if any(x and (x in s or s in x) for x in ex):
                 continue
@@ -292,7 +297,8 @@ def find(products: str, region: str = "", days: int = 180, limit: int = 12,
     hits: dict[str, dict] = {}
     for e in events:
         for n in e["names"]:
-            rec = hits.setdefault(n, {"name": n, "count": 0, "repost": 0, "evidence": None})
+            rec = hits.setdefault(
+                n, {"name": n, "count": 0, "repost": 0, "evidence": None})
             rec["count"] += 1
             rec["repost"] += e["dup"]
             if rec["evidence"] is None:
@@ -300,7 +306,8 @@ def find(products: str, region: str = "", days: int = 180, limit: int = 12,
                 ev["quote"] = _quote(e["blob"], n)
                 rec["evidence"] = ev
 
-    ranked = sorted(hits.values(), key=lambda r: (-r["count"], r["name"]))[:limit]
+    ranked = sorted(
+        hits.values(), key=lambda r: (-r["count"], r["name"]))[:limit]
     for r in ranked:
         # 上市与否决定后面能不能进竞品追踪（能进=有公告与财报可看）
         r["listed"] = False
@@ -371,7 +378,8 @@ def clues(keyword: str, limit: int = 6) -> list[dict]:
         title = d.get("title") or ""
         blob = title + " " + (d.get("body") or "")
         names = {n for n in extract_names(blob) if _related(n, kw)}
-        names |= {s for s in title_subjects(title) if len(s) >= 3 and _related(s, kw)}
+        names |= {s for s in title_subjects(
+            title) if len(s) >= 3 and _related(s, kw)}
         for n in names:
             counts[n] = counts.get(n, 0) + 1
             if n not in proof:

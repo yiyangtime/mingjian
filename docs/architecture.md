@@ -51,6 +51,8 @@ mingjian/                    后端包
 │       └── baidu.py         百度资讯：东财失败时的首屏回退
 ├── services/
 │   ├── extract.py           事件分类、金额日期抽取、置信度、跨源合并
+│   ├── bodytext.py          网页正文抽取：内置规则 / trafilatura 可选后端，失败自动回退
+│   ├── watch.py             竞品页面监控：按频率抓取、指纹判变化、选择器降级与推送
 │   ├── diff.py              与上一份快照比对
 │   ├── report.py            八节成稿
 │   ├── policy.py            政策公告字段抽取
@@ -97,7 +99,8 @@ web/                         前端工程
       2 多源采集   公告列表 + 资讯检索（检索词版本固定、逐路召回与被拒条目留痕；
                     东财失败时回退百度资讯首屏） → 检查点 2；零材料转 waiting_input，
                     补链接（kind=manual）后从第 3 步继续
-      3 正文解析   PDF（文本层 / 表格 / OCR 兜底）与 HTML 正文（按文档记录 evidence_level） → 检查点 3
+      3 正文解析   PDF（文本层 / 表格 / OCR 兜底）与 HTML 正文（services/bodytext.py，
+                    内置 / trafilatura 可切；响应哈希未变时沿用上次正文） → 检查点 3
       4 事实抽取   services/extract.py（confidence 计算与合并） → 检查点 4
       5 变化比对   services/diff.py 对 snapshots 上一份快照
       6 报告成稿   services/report.py（可选模型只润色判断段；拦截则整批回退，
@@ -207,8 +210,8 @@ web/                         前端工程
 | `companies` | 工商登记缓存（信用代码 / 法人 / 注册资本 / 经营状态 / 经营范围 / 官网） | `key` 唯一；接口按次计费，查过就留档 |
 | `subjects` | 非上市主体自述档案 | `key` 唯一，JSON 全字段 |
 | `runs` | 每次运行的状态与统计 | 状态机 queued / running / waiting_input / done / failed / cancelled |
-| `documents` | 采集到的原文（公告 / 资讯 / 网页） | 证据等级 full / snippet / title |
-| `facts` | 抽取后的事实 | 必须带 `doc_id`；`confidence` 由规则计算 |
+| `documents` | 采集到的原文与正文指纹（公告 / 资讯 / 网页） | 证据等级 full / snippet / title；解析后端与原始响应哈希存 `extra` |
+| `facts` | 抽取后的事实 | 必须带 `doc_id`；证据句带原文字符区间（`quote_start` / `quote_end`），分页文件另记 `page_no` |
 | `snapshots` | 每次运行的事实全量快照 | 变化比对与竞品复用的基础 |
 | `audit` | 只追加的操作留痕 | 不覆盖原值 |
 | `run_events` | 步骤与日志事件 | 同运行内 `seq` 单调递增 |
@@ -219,6 +222,8 @@ web/                         前端工程
 | `settings` | 运行期配置（模型接入、工商数据源） | 键唯一，值为 JSON 原文 |
 | `users` | 登录账号（用户名 / 展示名 / 头像 / 角色 / 任务与数据源范围 / 口令摘要 / 启停） | `username` 唯一；口令只存 PBKDF2 摘要；头像存 data URL，服务端限 300 KB；`scopes` 为空表示不限制 |
 | `sessions` | 登录会话 | 只存令牌 SHA-256；`expires_at` 过期后按未登录处理 |
+| `watch_targets` | 竞品监控页（URL / 选择器 / 频率 / 关注词 / 启用状态） | 每个竞品最多 20 个；后台按 `next_run_at` 条件领取 |
+| `watch_snapshots` | 监控快照（指纹 / 正文摘要 / 差异摘要 / 是否变化） | 只存摘要与指纹，不存整页 |
 
 运行期默认连本地 SQLite，也可通过 `db_url` 切到 PostgreSQL / MySQL，业务代码只写一种
 SQL。表结构在 `infra/schema.py` 里定义一份，可渲染成三种方言，生成 `sql/` 下的
@@ -239,6 +244,10 @@ SQL。表结构在 `infra/schema.py` 里定义一份，可渲染成三种方言�
 通用 Webhook 五类渠道可同时启用，Webhook 地址与密钥只回尾号、编辑留空沿用原值。
 自动推送默认关闭；开启后七步管道在落库末尾推送摘要，任一渠道失败只记日志与审计，
 不影响运行结果，页面也可对历史报告手动推送。
+
+竞品页面监控的目标与频率落 `watch_targets`，变化摘要落 `watch_snapshots`；后台线程
+随服务启停，复用 `settings` 里的数据库租约与 `next_run_at` 条件领取，手动检查同样走
+条件领取，首次抓取只建基线不告警，变化未命中关注词时只更新基线。
 
 离线优化不新增数据库表：生效档案、版本归档、评测报告与审计都在
 `data/optimizer/`。每次运行开始时读取一次规则与检索词版本，版本号写入

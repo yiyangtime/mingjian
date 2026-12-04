@@ -60,6 +60,9 @@ class Config:
     min_fact_conf: float = 0.45    # 低于此置信度只进复核区，不进事实区
     max_facts: int = 30            # 报告引用事实上限
 
+    # 网页正文抽取后端：builtin（内置规则）/ trafilatura（可选依赖，缺失或失败时自动回退）
+    extract: str = "builtin"
+
     # 模型（可选）。页面保存的配置存 settings 表并优先；这里只作兜底，留空则走规则引擎
     llm_base: str = ""             # 例：https://api.deepseek.com/v1
     llm_key: str = ""
@@ -119,6 +122,7 @@ def load() -> Config:
         "MAX_NEWS": ("max_news", int),
         "MAX_ANN": ("max_ann", int),
         "MAX_FETCH": ("max_fetch", int),
+        "EXTRACT": ("extract", str),
         "LLM_BASE": ("llm_base", str),
         "LLM_KEY": ("llm_key", str),
         "LLM_MODEL": ("llm_model", str),

@@ -16,6 +16,8 @@
   离线优化      —— 候选校验、基线对照、门禁拒绝、草案抽取、待标注采集、召回候选生成、上线与回滚、检索词/提示词/模板候选门禁
   报告导出      —— Word 成稿的包结构、标题/表格/中文，空成稿不炸
   表格导入      —— xlsx 共享字符串、日期序列还原与按行拆政策
+  正文与定位    —— 内容指纹归一、抽取后端回退、证据句偏移与页码
+  页面监控      —— 地址与频率校验、选择器降级、基线/变化/关键词流程
   登录与权限    —— 口令摘要校验、会话过期、角色门槛、任务/数据源范围与最后一个管理员保护
 
 纯函数为主，不依赖网络；联网链路由 API 冒烟另行验证。
@@ -3823,6 +3825,262 @@ def _xlsx_import():
     assert policy.parse_file("清单.XLSX", raw)[0]["type"] == "XLSX"
     pages, note, _ = policy.read_bytes_full("清单.xlsx", raw)
     assert note == "xlsx" and "浙江省经济和信息化厅" in pages[0], note
+
+
+# ---------------------------------------------------------------- 正文与定位
+
+@case("正文指纹：空白与零宽字符不影响判断，正文变了才换指纹")
+def _content_hash():
+    from mingjian.core import textproc
+    a = textproc.content_hash("某某公司2026年第三季度报告\n\n营业收入 15800.20 万元")
+    b = textproc.content_hash(
+        " 某某公司2026年第三季度报告\u3000\u200b营业收入\u00a015800.20 万元 ")
+    c = textproc.content_hash("某某公司2026年第三季度报告\n营业收入\t15800.20 万元")
+    d = textproc.content_hash("某某公司2026年第三季度报告\n营业收入 15800.21 万元")
+    assert a == b == c, (a, b, c)
+    assert d != a, "数字变了指纹应不同"
+    assert len(a) == 64
+    assert textproc.content_hash("") == textproc.content_hash(" \u200b\n")
+
+
+@case("正文复用：响应哈希未变且已有正文时沿用上次解析并计数")
+def _fetch_reuse():
+    import hashlib
+    import shutil
+    import tempfile
+
+    from mingjian.core import net
+    from mingjian.runtime import pipeline
+
+    tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_reuse_"))
+    old_path, old_url = store.DB_PATH, store.DB_URL
+    old_conn, old_ready = getattr(store._local, "conn", None), store._ready
+    old_fetch, old_out = net.fetch, pipeline.OUT_DIR
+    store.DB_PATH, store.DB_URL, store._local.conn = tmpdir / "reuse.db", "", None
+    store._ready = None
+    pipeline.OUT_DIR = tmpdir
+    try:
+        store.init()
+        html = ("<html><body><p>"
+                "示例公司发布公告，拟投资十亿元扩建产线，新增产能三成。" * 3
+                + "</p></body></html>")
+        raw = hashlib.sha256(html.encode("utf-8")).hexdigest()
+        body = "上次解析出的正文，用于验证不会重复解析。"
+        doc = {"id": "D-REUSE", "run_id": "RREUSE", "entity_key": "示例公司",
+               "kind": "manual", "title": "https://example.com/reuse",
+               "url": "https://example.com/reuse", "source": "人工补充",
+               "published_at": "", "evidence_level": "full", "body": body,
+               "content_hash": "old-hash", "fetched_at": "2026-12-03 10:00:00",
+               "extra": {"raw_hash": raw, "extract": "builtin"}}
+
+        class _Resp:
+            text = html
+            content = html.encode("utf-8")
+            status = 200
+
+        net.fetch = lambda *a, **k: _Resp()
+        pipe = pipeline.Pipeline("示例公司", run_id="RREUSE")
+        pipe.docs = [dict(doc)]
+        pipe._prev_docs = {"D-REUSE": dict(doc)}
+        pipe._s3_fetch()
+        assert pipe.docs[0]["body"] == body, "正文未变应沿用上次解析"
+        assert pipe.stats["fetch"]["reused"] == 1, pipe.stats
+        assert pipe.stats["fetch"]["ok"] == 0, pipe.stats
+        assert pipe.docs[0]["extra"]["extract"] == "cached", pipe.docs[0]["extra"]
+        rows = store.docs_of_run("RREUSE")
+        assert rows and rows[0]["content_hash"] == "old-hash", rows
+        assert rows[0]["extra"]["raw_hash"] == raw, rows[0]["extra"]
+    finally:
+        net.fetch, pipeline.OUT_DIR = old_fetch, old_out
+        if getattr(store._local, "conn", None) is not None:
+            store._local.conn.close()
+        store._local.conn, store._ready = old_conn, old_ready
+        store.DB_PATH, store.DB_URL = old_path, old_url
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+@case("正文抽取：trafilatura 未装或过短时回退内置规则")
+def _bodytext_backend():
+    from mingjian.services import bodytext
+    html = ("<html><body><div class='nav'>首页</div><div id='art'>"
+            "某某公司2026年前三季度营业收入同比增长两成，主要来自工业机器人减速器业务。"
+            "</div></body></html>")
+    old_cfg, old_via = CFG.extract, bodytext._via_trafilatura
+    try:
+        CFG.extract = "builtin"
+        txt, via = bodytext.extract(html, "")
+        assert via == "builtin" and "减速器" in txt, (via, txt[:80])
+        CFG.extract = "trafil"
+        assert bodytext.backend() == "builtin", "未知取值应按内置处理"
+
+        CFG.extract = "trafilatura"
+        bodytext._via_trafilatura = lambda h: "太短"
+        txt, via = bodytext.extract(html, "")
+        assert via == "builtin" and txt, (via, txt[:80])
+        bodytext._via_trafilatura = lambda h: "行业正文" * 60
+        txt, via = bodytext.extract(html, "")
+        assert via == "trafilatura" and txt.startswith("行业正文"), (via, txt[:40])
+    finally:
+        CFG.extract, bodytext._via_trafilatura = old_cfg, old_via
+
+
+@case("证据定位：偏移可回溯正文、前缀回退、定位不到不猜、分页给页码")
+def _quote_offsets():
+    para1 = "某某股份有限公司（以下简称公司）于近日收到客户通知。"
+    quote = "公司拟投资5亿元建设年产10万台谐波减速器生产基地，预计2027年投产。"
+    body = para1 + "\n" + quote + "\n" + "该项目由全资子公司实施，资金来源为自有资金。" * 2
+    doc = {"kind": "news", "title": "某某谐波拟5亿元投建减速器生产基地",
+           "body": body, "evidence_level": "full", "id": "D3",
+           "published_at": "2026-11-20"}
+    fact = extract.build_fact(doc, {"某某谐波"})
+    assert fact and fact.evidence_quote, fact
+    assert fact.quote_start >= 0 and fact.quote_end > fact.quote_start, fact
+    assert body[fact.quote_start:fact.quote_end] == fact.evidence_quote, \
+        (fact.quote_start, fact.quote_end, fact.evidence_quote)
+    assert fact.page_no == 0, "无分页信息时不给页码"
+
+    # 证据句只是正文的一个前缀（原文被截断）时，按前缀回退定位
+    plain = "前言" * 5 + "正" * 150
+    assert extract._locate(plain, "正" * 150) == (10, 160)
+    assert extract._locate(plain, "正" * 150 + "追加") == (10, 130)
+    assert extract._locate(plain, "与正文完全无关的一句") == (-1, -1)
+
+    assert extract._page_of(
+        {"extra": {"page_offsets": [0, 100, 250]}}, 120) == 2
+    assert extract._page_of({"extra": '{"page_offsets": [0, 100]}'}, 50) == 1
+    assert extract._page_of({"extra": {"page_offsets": [0, 100]}}, -1) == 0
+    assert extract._page_of({}, 30) == 0
+
+
+# ---------------------------------------------------------------- 页面监控
+
+@case("页面监控：地址与频率校验、选择器命中与降级、diff 摘要")
+def _watch_rules():
+    from mingjian.services import watch
+    clean = watch.validate({"url": "https://example.com/news", "interval_min": "120",
+                            "selector": "div#main .article-body",
+                            "keywords": "扩产，扩产, 订单，, "})
+    assert clean == {"url": "https://example.com/news",
+                     "selector": "div#main .article-body",
+                     "interval_min": 120, "keywords": "扩产,订单"}, clean
+    assert watch.validate({"url": "http://a.cn/p"})["interval_min"] == 1440
+    assert watch.validate({"url": "http://a.cn/p", "interval_min": 99999})[
+        "interval_min"] == watch.MAX_INTERVAL
+    for bad in ({"url": "ftp://a.cn/x"}, {"url": "http://a.cn/x", "interval_min": 5},
+                {"url": "http://a.cn/x", "interval_min": "每天"},
+                {"url": "http://a.cn/x", "selector": "div > p"},
+                {"url": "http://a.cn/x", "selector": "#a#b"}):
+        try:
+            watch.validate(bad)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("非法监控配置不应通过：" + str(bad))
+
+    inner = "某某精密减速器扩产项目正式投产，新增产线主要面向工业机器人客户。" * 3
+    html = ("<html><body><div class='nav'>首页 产品</div>"
+            "<div id='main' class='article'><p>" + inner + "</p></div></body></html>")
+    text, note = watch.page_text(html, "div#main")
+    assert note == "选择器命中" and "扩产项目" in text, (note, text[:80])
+    text2, note2 = watch.page_text(html, "#missing")
+    assert "降级" in note2 and "扩产项目" in text2, (note2, text2[:80])
+    assert watch.page_text(html)[1] == ""
+
+    d = watch._diff("第一段\n旧的说法。", "第一段\n新的说法。")
+    assert "-旧的说法。" in d and "+新的说法。" in d, d
+    assert watch._diff("相同", "相同") == ""
+
+
+@case("页面监控：基线不告警、未变不记、关键词未命中也更新基线、命中才推送")
+def _watch_flow():
+    import shutil
+    import tempfile
+    from mingjian.services import watch
+
+    tmpdir = pathlib.Path(tempfile.mkdtemp(prefix="mingjian_watch_"))
+    dbp = tmpdir / "watch.db"
+    old_path, old_url = store.DB_PATH, store.DB_URL
+    old_conn, old_ready = getattr(store._local, "conn", None), store._ready
+    store.DB_PATH, store.DB_URL, store._local.conn = dbp, "", None
+    store._ready = None
+    try:
+        store.init()
+        target = {"id": "W1", "entity_key": "某某精密", "company": "某某精密",
+                  "url": "https://example.com/p", "selector": "", "interval_min": 1440,
+                  "keywords": "扩产", "enabled": 1,
+                  "next_run_at": "2000-01-01 00:00:00", "last_run_at": "",
+                  "last_status": "new", "last_error": "",
+                  "created_at": "2026-12-01 00:00:00",
+                  "updated_at": "2026-12-01 00:00:00"}
+        store.add_watch_target(target)
+        sent = []
+
+        def sender(title, body):
+            sent.append((title, body))
+            return [{"ok": True}]
+
+        base = ("某某精密今日发布消息，公司减速器扩产项目已正式投产，"
+                "预计新增年产能二十万台，主要面向工业机器人客户。" * 2)
+        html1 = "<html><body><p>" + base + "</p></body></html>"
+        r1 = watch.run_check(target, fetcher=lambda u: html1, sender=sender)
+        assert r1["status"] == "baseline" and not sent, r1
+        snaps = store.watch_snapshots("W1")
+        assert len(snaps) == 1 and snaps[0]["changed"] == 0, snaps
+        r2 = watch.run_check(target, fetcher=lambda u: html1, sender=sender)
+        assert r2["status"] == "unchanged" and not sent, r2
+        assert len(store.watch_snapshots("W1")) == 1, "正文未变不应追加快照"
+
+        html2 = "<html><body><p>" + base.replace(
+            "扩产项目已正式投产", "二期项目完成土建") + "</p></body></html>"
+        r3 = watch.run_check(target, fetcher=lambda u: html2, sender=sender)
+        assert r3["status"] == "unchanged" and "未命中" in (
+            r3.get("note") or ""), r3
+        assert not sent, "未命中关注词不应推送"
+        snaps = store.watch_snapshots("W1")
+        assert len(snaps) == 2 and snaps[0]["changed"] == 0, snaps
+
+        html3 = html2.replace("二期项目完成土建", "扩产项目二期正式动工")
+        r4 = watch.run_check(target, fetcher=lambda u: html3, sender=sender)
+        assert r4["status"] == "changed" and r4["keywords"] == ["扩产"], r4
+        assert "扩产项目二期" in r4["diff"], r4
+        assert len(sent) == 1 and "监控变化" in sent[0][0], sent
+        assert store.watch_snapshots("W1")[0]["changed"] == 1
+        assert store.get_watch_target("W1")["last_status"] == "changed"
+
+        # 未配置启用中的推送渠道：变化照常落库，只是不推送
+        html4 = html3.replace("扩产项目二期正式动工", "扩产项目三期签约")
+        r5 = watch.run_check(
+            target, fetcher=lambda u: html4, sender=lambda *a: [])
+        assert r5["status"] == "changed" and len(sent) == 1, r5
+        assert "未配置" in (store.get_watch_target("W1")["last_error"] or "")
+
+        err = watch.run_check(target, fetcher=lambda u: (_ for _ in ()).throw(
+            TimeoutError("超时")), sender=sender)
+        assert err["status"] == "error" and "超时" in err["error"], err
+        short = watch.run_check(
+            target, fetcher=lambda u: "<html><body><p>太短</p></body></html>",
+            sender=sender)
+        assert short["status"] == "error", short
+
+        # 手动检查同样走条件领取：同一份旧 next_run_at 第二次必然领不到
+        real = watch.run_check
+        try:
+            watch.run_check = lambda t: {"status": "baseline"}
+            fresh = store.get_watch_target("W1")
+            assert watch.check_now(fresh) == {"status": "baseline"}
+            assert watch.check_now(fresh) is None
+        finally:
+            watch.run_check = real
+
+        store.delete_watch_target("W1")
+        assert store.watch_targets("某某精密") == []
+        assert store.watch_snapshots("W1") == []
+    finally:
+        if getattr(store._local, "conn", None) is not None:
+            store._local.conn.close()
+        store._local.conn, store._ready = old_conn, old_ready
+        store.DB_PATH, store.DB_URL = old_path, old_url
+        shutil.rmtree(tmpdir, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- 登录与权限

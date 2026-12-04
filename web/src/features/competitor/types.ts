@@ -88,6 +88,47 @@ export interface Coverage {
   blank?: [string, string][]
 }
 
+/** 监控页的一次检查结果：正文摘要与差异摘要只保留片段，不存整页。 */
+export interface WatchSnapshot {
+  id?: number
+  run_at: string
+  changed: number
+  note: string
+  excerpt: string
+  diff_excerpt: string
+}
+
+export interface WatchTarget {
+  id: string
+  entity_key: string
+  company: string
+  url: string
+  selector: string
+  interval_min: number
+  keywords: string
+  enabled: number
+  next_run_at: string
+  last_run_at: string
+  last_status: string
+  last_error: string
+  created_at: string
+  updated_at: string
+  last?: WatchSnapshot | null
+  changes?: number
+}
+
+export interface WatchResp {
+  targets: WatchTarget[]
+  running?: boolean
+  limits?: { interval_min: number; interval_max: number; targets: number }
+}
+
+export interface WatchCheck {
+  ok?: boolean
+  check?: { status: string; note?: string; error?: string }
+  target?: WatchTarget
+}
+
 export interface SubjectResp {
   found?: boolean
   subject?: Record<string, string>

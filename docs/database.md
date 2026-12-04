@@ -18,7 +18,7 @@
 | 零配置 | 不装服务、不建库、不配连接串，`python -m mingjian serve` 就能跑 |
 | 单文件备份 | 停服后复制 `data/mingjian.db` 即完整备份，不需要 DBA 参与 |
 | 写入模式匹配 | 写少读多，WAL + `synchronous=NORMAL` 已够用；多进程可用但写入串行 |
-| 可审计 | 十六张表全是普通表，没有存储过程与触发器，`sqlite3` 命令行即可查证 |
+| 可审计 | 十八张表全是普通表，没有存储过程与触发器，`sqlite3` 命令行即可查证 |
 
 代价也要写清楚：**SQLite 的并发写入是串行的**，几个 worker 同时落库会排队；
 库大了以后 `VACUUM` 会短暂锁表；副本数多或写入频繁时应换服务端库（见第七节）。
@@ -144,8 +144,8 @@ python tools/dbinit.py --dialect postgres --stdout    # 只看不写
 
 ## 六、验证到什么程度
 
-- **SQLite**：全链路实测——自测 88 项、服务启动冒烟、`dbinit.py --check`
-  比对 16 张表 / 27 个索引。
+- **SQLite**：全链路实测——自测 94 项、服务启动冒烟、`dbinit.py --check`
+  比对 18 张表 / 31 个索引。
 - **PostgreSQL / MySQL**：DDL、占位符转译、保留字与百分号处理都有单元断言，
   但**没有在真实实例上跑过**（开发机没有这两个服务）。首次接库请务必
   `tools/dbcheck.py --init`；失败会打印方言、目标、版本与具体错误。

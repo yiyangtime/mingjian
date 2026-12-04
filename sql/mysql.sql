@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS `documents` (
   `published_at` VARCHAR(255),
   `body` LONGTEXT,
   `evidence_level` VARCHAR(255),
+  `content_hash` TEXT,
   `fetched_at` VARCHAR(255),
   `extra` TEXT,
   KEY `idx_doc_run` (`run_id`),
@@ -57,6 +58,9 @@ CREATE TABLE IF NOT EXISTS `facts` (
   `type_label` VARCHAR(255),
   `statement` TEXT,
   `evidence_quote` TEXT,
+  `quote_start` INT,
+  `quote_end` INT,
+  `page_no` INT,
   `amount` VARCHAR(255),
   `event_date` VARCHAR(255),
   `confidence` DOUBLE,
@@ -211,4 +215,36 @@ CREATE TABLE IF NOT EXISTS `sessions` (
   `expires_at` VARCHAR(255) NOT NULL,
   `user_agent` TEXT,
   KEY `idx_session_user` (`user_id`)
+);
+
+CREATE TABLE IF NOT EXISTS `watch_targets` (
+  `id` VARCHAR(255) PRIMARY KEY,
+  `entity_key` VARCHAR(255) NOT NULL,
+  `company` VARCHAR(255),
+  `url` TEXT NOT NULL,
+  `selector` TEXT,
+  `interval_min` INT DEFAULT 1440,
+  `keywords` TEXT,
+  `enabled` INT DEFAULT 1,
+  `next_run_at` VARCHAR(255),
+  `last_run_at` VARCHAR(255),
+  `last_status` VARCHAR(255),
+  `last_error` TEXT,
+  `created_at` VARCHAR(255),
+  `updated_at` VARCHAR(255),
+  KEY `idx_watch_entity` (`entity_key`),
+  KEY `idx_watch_next` (`enabled`, `next_run_at`)
+);
+
+CREATE TABLE IF NOT EXISTS `watch_snapshots` (
+  `id` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  `target_id` VARCHAR(255) NOT NULL,
+  `run_at` VARCHAR(255),
+  `content_hash` TEXT,
+  `title` VARCHAR(255),
+  `excerpt` TEXT,
+  `diff_excerpt` TEXT,
+  `changed` INT DEFAULT 0,
+  `note` TEXT,
+  KEY `idx_watch_snap_target` (`target_id`)
 );

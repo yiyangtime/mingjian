@@ -13,6 +13,8 @@
 """
 from __future__ import annotations
 
+import bisect
+import json
 import re
 from dataclasses import dataclass
 
@@ -26,24 +28,24 @@ EVENT_TYPES: list[tuple[str, str, tuple[str, ...]]] = [
     ("capacity", "产能建设", ("扩产", "投产", "产能", "基地", "开工", "建成", "产线", "扩建",
                           "试产", "达产", "工厂", "项目开工", "新增产能", "产能爬坡")),
     ("order", "订单合作", ("订单", "中标", "签约", "合同", "供货", "合作", "协议", "框架",
-                        "定点", "配套", "采购", "战略合作", "长期供应")),
+                       "定点", "配套", "采购", "战略合作", "长期供应")),
     ("price", "价格成本", ("降价", "涨价", "调价", "报价", "价格", "成本", "毛利率", "碳酸锂",
-                        "让利", "提价", "跌幅", "涨幅")),
+                       "让利", "提价", "跌幅", "涨幅")),
     ("product", "产品技术", ("发布", "推出", "量产", "新品", "研发", "专利", "首发",
-                          "固态电池", "钠离子", "新车型", "认证", "突破")),
+                         "固态电池", "钠离子", "新车型", "认证", "突破")),
     ("finance", "资本运作", ("定增", "回购", "增持", "减持", "分红", "可转债", "融资", "并购",
-                          "收购", "募资", "配股", "股权激励", "员工持股", "H股", "上市",
-                          "质押", "解押", "解除质押", "股份变动", "股东大会", "股东会",
-                          "权益变动", "募集资金", "现金管理", "闲置资金")),
+                         "收购", "募资", "配股", "股权激励", "员工持股", "H股", "上市",
+                         "质押", "解押", "解除质押", "股份变动", "股东大会", "股东会",
+                         "权益变动", "募集资金", "现金管理", "闲置资金")),
     ("performance", "经营业绩", ("营收", "净利润", "毛利", "业绩", "财报", "预增", "扭亏",
                              "同比增长", "季报", "年报", "半年度", "季度报告", "年度报告",
                              "营业收入", "亏损", "盈利")),
     ("policy", "政策法规", ("政策", "补贴", "标准", "规划", "工信部", "发改委", "通知", "办法",
-                         "指导意见", "试点", "目录", "关税", "出口管制", "征求意见")),
+                        "指导意见", "试点", "目录", "关税", "出口管制", "征求意见")),
     ("risk", "风险事件", ("诉讼", "处罚", "召回", "事故", "火灾", "停产", "调查", "退市",
-                       "亏损", "仲裁", "冻结", "违规", "警示", "问询")),
+                      "亏损", "仲裁", "冻结", "违规", "警示", "问询")),
     ("personnel", "人事变动", ("辞职", "任命", "董事", "高管", "换届", "总经理", "总裁",
-                            "离任", "聘任", "监事会", "逝世", "去世")),
+                           "离任", "聘任", "监事会", "逝世", "去世")),
 ]
 
 LABEL = {k: v for k, v, _ in EVENT_TYPES}
@@ -115,6 +117,7 @@ def rules_for_version(version: str) -> list[dict]:
                 return rules
     return default_rules()
 
+
 # 例行公告没有情报价值，直接跳过（否则报告会被"翌日披露报表"淹没）
 ROUTINE = re.compile(
     r"翌日披露报表|证券变动月报表|月报表|会议召开日期|持续关连交易|"
@@ -156,6 +159,9 @@ class Fact:
     confidence: float
     dedupe_key: str
     doc_id: str = ""
+    quote_start: int = -1          # 证据句在正文中的字符区间；-1 表示无正文/未定位
+    quote_end: int = -1
+    page_no: int = 0               # 页码：仅分页来源（人工上传文件）可得
     corroboration: int = 1
     conflict: int = 0
     conflict_note: str = ""
@@ -167,6 +173,8 @@ class Fact:
             "amount": self.amount, "event_date": self.event_date,
             "confidence": round(self.confidence, 2), "dedupe_key": self.dedupe_key,
             "doc_id": self.doc_id, "corroboration": self.corroboration,
+            "quote_start": self.quote_start, "quote_end": self.quote_end,
+            "page_no": self.page_no,
             "conflict": self.conflict, "conflict_note": self.conflict_note,
         }
 
@@ -216,17 +224,60 @@ def money_spans(text: str) -> list[str]:
 def dates_in(text: str, default_year: int | None = None) -> list[str]:
     out: list[str] = []
     for m in _DATE_CN.finditer(text or ""):
-        out.append(f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}")
+        out.append(
+            f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}")
     for m in _DATE_ISO.finditer(text or ""):
-        out.append(f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}")
+        out.append(
+            f"{int(m.group(1)):04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}")
     if not out and default_year:
         for m in _DATE_MD.finditer(text or ""):
-            out.append(f"{default_year}-{int(m.group(1)):02d}-{int(m.group(2)):02d}")
+            out.append(
+                f"{default_year}-{int(m.group(1)):02d}-{int(m.group(2)):02d}")
     return list(dict.fromkeys(out))
 
 
 def subject_ok(text: str, names: set[str]) -> bool:
     return any(n and n in (text or "") for n in names)
+
+
+def _locate(body: str, quote: str) -> tuple[int, int]:
+    """在正文里定位证据句的字符区间。
+
+    证据句可能被截断成前缀，按前缀回退查找；定位不到就返回 -1，
+    不猜位置：前端宁可只展示原文，也不高亮错误段落。
+    """
+    if not body or not quote:
+        return -1, -1
+    idx = body.find(quote)
+    if idx >= 0:
+        return idx, idx + len(quote)
+    for n in (120, 80, 40, 20):
+        head = quote[:n]
+        if len(head) < 12:
+            continue
+        idx = body.find(head)
+        if idx >= 0:
+            return idx, idx + len(head)
+    return -1, -1
+
+
+def _page_of(doc: dict, start: int) -> int:
+    """按分页偏移表算页码；没有分页信息（网页 PDF）时返回 0。"""
+    if start < 0:
+        return 0
+    extra = doc.get("extra") or {}
+    if isinstance(extra, str):
+        try:
+            extra = json.loads(extra)
+        except Exception:
+            extra = {}
+    offsets = extra.get("page_offsets") if isinstance(extra, dict) else None
+    if not isinstance(offsets, list) or not offsets:
+        return 0
+    try:
+        return max(1, bisect.bisect_right([int(x) for x in offsets], start))
+    except Exception:
+        return 0
 
 
 def base_confidence(doc: dict) -> float:
@@ -277,7 +328,8 @@ def build_fact(doc: dict, names: set[str], default_year: int | None = None,
     # 证据句：优先正文中最能支撑该类事件的句子，其次摘要，最后标题
     quote = ""
     if body and cjk_count(body) > 60:
-        quote = best_quote(body, list(kw.get(ftype, ())), prefer_money=(ftype in ("order", "capacity", "performance", "finance")))
+        quote = best_quote(body, list(kw.get(ftype, ())), prefer_money=(
+            ftype in ("order", "capacity", "performance", "finance")))
     if not quote and doc.get("evidence_level") == "snippet" and body:
         quote = clip(body, 200)
     if not quote or looks_tabular(quote):
@@ -287,6 +339,9 @@ def build_fact(doc: dict, names: set[str], default_year: int | None = None,
     else:
         conf_penalty = 0.0
     quote = re.sub(r"^(?:原标题|摘要|导语|编者按)[:：]\s*", "", quote).strip()
+    quote_start, quote_end = _locate(
+        body, quote) if quote != title else (-1, -1)
+    page_no = _page_of(doc, quote_start)
 
     # 主体归属：新闻的**标题**必须提到目标公司。
     # 事实陈述取的就是标题，标题讲的是别家、正文的行业综述里顺带列了一句"同行还有某某"，
@@ -306,7 +361,8 @@ def build_fact(doc: dict, names: set[str], default_year: int | None = None,
     conf = max(0.30, min(0.98, conf - conf_penalty))
 
     amount = "、".join(money_spans(f"{title} {quote}")[:2])
-    edate = (dates_in(quote) or dates_in(title) or [doc.get("published_at", "")[:10]])[0]
+    edate = (dates_in(quote) or dates_in(title) or [
+             doc.get("published_at", "")[:10]])[0]
     if not edate:
         edate = doc.get("published_at", "")[:10]
 
@@ -315,6 +371,7 @@ def build_fact(doc: dict, names: set[str], default_year: int | None = None,
         statement=clip(title, 160), evidence_quote=clip(quote, 300),
         amount=amount, event_date=edate, confidence=conf,
         dedupe_key=norm(title)[:40], doc_id=doc.get("id", ""),
+        quote_start=quote_start, quote_end=quote_end, page_no=page_no,
     )
 
 
@@ -348,16 +405,22 @@ def merge_facts(facts: list[Fact], threshold: float = 0.46) -> list[Fact]:
             if note:
                 # 冲突来源不算“互相印证”，只记冲突；佐证数留待真正一致的来源累加
                 dup.conflict += 1
-                dup.conflict_note = clip(_join_notes(dup.conflict_note, note), 240)
+                dup.conflict_note = clip(
+                    _join_notes(dup.conflict_note, note), 240)
                 dup.confidence = max(0.30, dup.confidence - CONFLICT_PENALTY)
             else:
                 dup.corroboration += 1
                 if f.confidence > dup.confidence:
-                    dup.confidence = min(0.98, f.confidence + 0.02 * (dup.corroboration - 1))
-                    dup.evidence_quote = f.evidence_quote or dup.evidence_quote
-                    dup.doc_id = f.doc_id or dup.doc_id
+                    dup.confidence = min(
+                        0.98, f.confidence + 0.02 * (dup.corroboration - 1))
+                    if f.evidence_quote:
+                        dup.evidence_quote = f.evidence_quote
+                        dup.doc_id = f.doc_id or dup.doc_id
+                        dup.quote_start, dup.quote_end = f.quote_start, f.quote_end
+                        dup.page_no = f.page_no
                 else:
-                    dup.confidence = min(0.98, dup.confidence + 0.015 * (dup.corroboration - 1))
+                    dup.confidence = min(
+                        0.98, dup.confidence + 0.015 * (dup.corroboration - 1))
         else:
             kept.append(f)
     return kept

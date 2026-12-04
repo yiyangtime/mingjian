@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS documents (
   published_at TEXT,
   body TEXT,
   evidence_level TEXT,
+  content_hash TEXT,
   fetched_at TEXT,
   extra TEXT
 );
@@ -57,6 +58,9 @@ CREATE TABLE IF NOT EXISTS facts (
   type_label TEXT,
   statement TEXT,
   evidence_quote TEXT,
+  quote_start INTEGER,
+  quote_end INTEGER,
+  page_no INTEGER,
   amount TEXT,
   event_date TEXT,
   confidence REAL,
@@ -223,3 +227,38 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_session_user ON sessions (user_id);
+
+CREATE TABLE IF NOT EXISTS watch_targets (
+  id TEXT PRIMARY KEY,
+  entity_key TEXT NOT NULL,
+  company TEXT,
+  url TEXT NOT NULL,
+  selector TEXT,
+  interval_min INTEGER DEFAULT 1440,
+  keywords TEXT,
+  enabled INTEGER DEFAULT 1,
+  next_run_at TEXT,
+  last_run_at TEXT,
+  last_status TEXT,
+  last_error TEXT,
+  created_at TEXT,
+  updated_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_watch_entity ON watch_targets (entity_key);
+
+CREATE INDEX IF NOT EXISTS idx_watch_next ON watch_targets (enabled, next_run_at);
+
+CREATE TABLE IF NOT EXISTS watch_snapshots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  target_id TEXT NOT NULL,
+  run_at TEXT,
+  content_hash TEXT,
+  title TEXT,
+  excerpt TEXT,
+  diff_excerpt TEXT,
+  changed INTEGER DEFAULT 0,
+  note TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_watch_snap_target ON watch_snapshots (target_id);

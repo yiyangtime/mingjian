@@ -22,6 +22,11 @@ export interface Fact {
   type_label: string
   statement: string
   evidence_quote?: string
+  /** 证据句在材料正文里的字符区间；-1 表示未定位到 */
+  quote_start?: number
+  quote_end?: number
+  /** 分页材料（人工上传文件）的页码；0 表示无页码信息 */
+  page_no?: number
   amount?: string
   event_date?: string
   confidence: number
@@ -48,6 +53,19 @@ export interface Doc {
   published_at?: string
   evidence_level?: string
   title?: string
+}
+
+/** 材料正文：GET /api/company/doc/{doc_id}，供事实「查看原文」定位与高亮。 */
+export interface DocText {
+  id: string
+  title: string
+  url: string
+  source: string
+  kind: string
+  published_at: string
+  evidence_level: string
+  content_hash: string
+  body: string
 }
 
 export interface Changes {

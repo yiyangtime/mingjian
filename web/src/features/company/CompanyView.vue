@@ -5,6 +5,7 @@ import AppHeader from '../../shared/components/AppHeader.vue'
 import PageHeader from '../../shared/components/PageHeader.vue'
 import SlideDrawer from '../../shared/components/SlideDrawer.vue'
 import InputSupply from './components/InputSupply.vue'
+import DocPeek from './components/DocPeek.vue'
 import JudgmentTrail from './components/JudgmentTrail.vue'
 import ReportDownloads from '../../shared/components/ReportDownloads.vue'
 import { api } from '../../shared/api'
@@ -1007,9 +1008,8 @@ onMounted(() => {
         </template>
       </div>
       <div class="quote">
-        <div class="lb">原文证据</div>
-        <div>{{ drawerFact.evidence_quote || '（该事实仅有标题，无正文证据句）' }}</div>
-      </div>
+        <div class="lb">原文证据</div><div>{{ drawerFact.evidence_quote || '（该事实仅有标题，无正文证据句）' }}</div>
+      </div><DocPeek :fact="drawerFact" />
     </template>
     <template #footer>
       <a

@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import html as _html
 import re
 
@@ -57,7 +58,8 @@ def html_to_text(html: str) -> str:
         s = re.sub(rf"<{tag}\b[^>]*/?>", " ", s, flags=re.I)
     # 换行标记
     s = re.sub(r"<br\s*/?>", "\n", s, flags=re.I)
-    s = re.sub(r"</(p|div|li|tr|h[1-6]|section|article|blockquote|td)>", "\n", s, flags=re.I)
+    s = re.sub(
+        r"</(p|div|li|tr|h[1-6]|section|article|blockquote|td)>", "\n", s, flags=re.I)
     s = re.sub(r"<li\b[^>]*>", "\n· ", s, flags=re.I)
     s = strip_tags(s)
     lines = [re.sub(r"\s+", " ", ln).strip() for ln in s.split("\n")]
@@ -80,7 +82,8 @@ def page_title(html: str) -> str:
         m = re.search(pat, html or "", re.S | re.I)
         if m:
             t = strip_tags(m.group(1))
-            t = re.sub(r"[_\-|｜]\s*(新浪财经|东方财富网?|证券时报|中国证券网|和讯网|同花顺.*|网易财经|搜狐财经|腾讯新闻|凤凰网.*)$", "", t).strip()
+            t = re.sub(
+                r"[_\-|｜]\s*(新浪财经|东方财富网?|证券时报|中国证券网|和讯网|同花顺.*|网易财经|搜狐财经|腾讯新闻|凤凰网.*)$", "", t).strip()
             if t:
                 return t
     return ""
@@ -104,11 +107,13 @@ def extract_main(html: str, title: str = "") -> str:
     paras = _paragraphs(html)
     para_text = "\n".join(p for p in paras if is_meaningful_line(p))
     text = para_text if cjk_count(para_text) >= 250 else \
-        "\n".join(ln for ln in html_to_text(html).split("\n") if is_meaningful_line(ln))
+        "\n".join(ln for ln in html_to_text(
+            html).split("\n") if is_meaningful_line(ln))
     return dedupe_lines(_drop_title_lines(text, title))
 
 
-_SITE_SUFFIX = re.compile(r"\s*[_\-|｜]\s*[^_\-|｜]{2,12}(网|财经|新闻|证券报|时报|资讯|客户端)?\s*$")
+_SITE_SUFFIX = re.compile(
+    r"\s*[_\-|｜]\s*[^_\-|｜]{2,12}(网|财经|新闻|证券报|时报|资讯|客户端)?\s*$")
 
 
 def _drop_title_lines(text: str, title: str) -> str:
@@ -153,6 +158,16 @@ def split_sents(text: str, min_len: int = 8, max_len: int = 220) -> list[str]:
         else:
             out.append(c)
     return out
+
+
+def content_hash(text: str) -> str:
+    """正文指纹：去空白后取 SHA-256，用于判断材料是否变化。
+
+    只在材料正文之间比较，不参与事实判定；归一化只去空白与零宽字符，
+    不删标点，避免不同段落被错误当成同一份。
+    """
+    s = re.sub(r"[\s\u3000\u200b\ufeff]+", "", text or "")
+    return hashlib.sha256(s.encode("utf-8", "ignore")).hexdigest()
 
 
 def norm(s: str) -> str:

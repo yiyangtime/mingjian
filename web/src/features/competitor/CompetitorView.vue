@@ -17,6 +17,7 @@ import type {
 } from './types'
 import { FALLBACK_MAX_MONITORS, monitorType, typeFromCode } from './monitor'
 import MonitorTableCard from './components/MonitorTableCard.vue'
+import WatchPanel from './components/WatchPanel.vue'
 import CompareMatrix from './components/CompareMatrix.vue'
 import RunTimeline from './components/RunTimeline.vue'
 
@@ -814,6 +815,8 @@ onBeforeUnmount(() => {
           />
         </div>
       </section>
+
+      <WatchPanel :monitors="monitors" />
 
       <!-- 竞品线索发现 -->
       <section class="card section-gap">

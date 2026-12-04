@@ -16,10 +16,10 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from ..config import CFG, OUT_DIR
 from ..core import pdftext
-from ..core.textproc import cjk_count, clip, extract_main, page_title
+from ..core.textproc import cjk_count, clip, content_hash, page_title
 from ..infra import llm, store
 from ..infra.sources import cninfo, eastmoney
-from ..services import coverage, diff, memory
+from ..services import bodytext, coverage, diff, memory
 from ..services import extract as EX
 from ..services import report as R
 from ..services import searchterms as ST
@@ -59,6 +59,8 @@ class Pipeline:
         self.profile: dict = {}
         self.quote: dict = {}
         self.docs: list[dict] = []
+        # 上一次同名材料的行（含正文与抓取指纹），供第 3 步判断是否沿用
+        self._prev_docs: dict[str, dict] = {}
         self.facts: list[dict] = []
         self.dropped_conflicts: list[dict] = []
         self.judges: list[dict] = []
@@ -205,6 +207,9 @@ class Pipeline:
                 "type": row.get("type"), "type_label": row.get("type_label"),
                 "statement": row.get("statement"),
                 "evidence_quote": row.get("evidence_quote") or "",
+                "quote_start": int(row.get("quote_start") if row.get("quote_start") is not None else -1),
+                "quote_end": int(row.get("quote_end") if row.get("quote_end") is not None else -1),
+                "page_no": int(row.get("page_no") or 0),
                 "amount": row.get("amount") or "", "event_date": row.get("event_date") or "",
                 "confidence": float(row.get("confidence") or 0),
                 "dedupe_key": row.get("dedupe_key") or "",
@@ -367,6 +372,9 @@ class Pipeline:
         self.docs = merged
         self._record_coverage(merged)
         # 第 2 步就把材料清单落库：即便第 3 步抓正文时中断，续跑也不用重新检索
+        # 写入前先留下旧行：第 3 步用它比对抓取指纹，正文未变就直接沿用
+        self._prev_docs = {d["id"]: (store.get_document(d["id"]) or {})
+                           for d in self.docs}
         store.add_documents(self.docs)
         self._save_cp(2)
         self._step(2, "多源采集", "done", f"公告 {len(anns)} · 资讯 {len(news)}")
@@ -479,32 +487,44 @@ class Pipeline:
         targets = manual + anns[:n_ann] + \
             news[:max(0, budget - n_ann - len(manual))]
 
-        ok, failed, image_pdf = 0, 0, 0
+        ok, failed, image_pdf, reused = 0, 0, 0, 0
         pdf_fallback = {"ocr": 0, "table": 0}
+        backends: dict[str, int] = {}
 
-        def work(d: dict) -> tuple[str, str]:
+        def work(d: dict) -> tuple[str, str, dict]:
             url = d["url"]
+            prev = self._prev_docs.get(d["id"]) or {}
+            prev_raw = str((prev.get("extra") or {}).get("raw_hash") or "")
+            prev_body = prev.get("body") or ""
             if url.lower().endswith(".pdf") or d["kind"] == "announcement":
                 from ..core import net
                 data = net.fetch(url, retries=1, timeout=25).content
+                raw = hashlib.sha256(data).hexdigest()
+                if prev_raw and prev_raw == raw and prev_body:
+                    return "reused", prev_body, {"raw_hash": raw, "backend": "cached",
+                                                 "content_hash": prev.get("content_hash") or content_hash(prev_body)}
                 doc = pdftext.read_document(data)
                 if doc["ok"]:
                     if doc["via"] == "ocr":
                         pdf_fallback["ocr"] += 1
                     if doc.get("rows"):
                         pdf_fallback["table"] += 1
-                    return "full", doc["text"]
-                return "image_pdf", ""
+                    return "full", doc["text"], {"raw_hash": raw, "backend": doc["via"]}
+                return "image_pdf", "", {"raw_hash": raw, "backend": "empty"}
             from ..core import net
             html = net.fetch(url, timeout=20).text
+            raw = hashlib.sha256(html.encode("utf-8", "ignore")).hexdigest()
+            if prev_raw and prev_raw == raw and prev_body:
+                return "reused", prev_body, {"raw_hash": raw, "backend": "cached",
+                                             "content_hash": prev.get("content_hash") or content_hash(prev_body)}
             title = page_title(html)
             if d.get("kind") == "manual" and title:
                 # 补料时只知道链接，抓到页面后用真实标题替换占位标题
                 d["title"] = clip(title, 200)
-            body = extract_main(html, title)
-            if cjk_count(body) >= 150:
-                return "full", body
-            return "fail", ""
+            body, backend = bodytext.extract(html, title)
+            if cjk_count(body) >= bodytext.MIN_CJK:
+                return "full", body, {"raw_hash": raw, "backend": backend}
+            return "fail", "", {"raw_hash": raw, "backend": backend}
 
         with ThreadPoolExecutor(max_workers=4) as ex:
             futs = {ex.submit(work, d): d for d in targets}
@@ -512,16 +532,30 @@ class Pipeline:
                 self._tick()
                 d = futs[fu]
                 try:
-                    level, text = fu.result()
+                    level, text, meta = fu.result()
                 except Exception as e:
-                    level, text = "fail", ""
+                    level, text, meta = "fail", "", {}
                     self._log(
                         f"正文获取失败：{clip(d['title'], 30)}（{type(e).__name__}）", "warn")
-                if level == "full":
+                backends[str(meta.get("backend") or "builtin")] = backends.get(
+                    str(meta.get("backend") or "builtin"), 0) + 1
+                if level in ("full", "reused"):
                     d["body"], d["evidence_level"] = text, "full"
-                    ok += 1
-                    self._log(
-                        f"已取得正文：{clip(d['title'], 34)}（{cjk_count(text)} 字）")
+                    d["content_hash"] = meta.get(
+                        "content_hash") or content_hash(text)
+                    extra = dict(d.get("extra") or {})
+                    if meta.get("raw_hash"):
+                        extra["raw_hash"] = meta["raw_hash"]
+                    extra["extract"] = meta.get("backend") or "builtin"
+                    d["extra"] = extra
+                    if level == "reused":
+                        reused += 1
+                        self._log(
+                            f"正文未变化，沿用上次解析：{clip(d['title'], 34)}（{cjk_count(text)} 字）")
+                    else:
+                        ok += 1
+                        self._log(
+                            f"已取得正文：{clip(d['title'], 34)}（{cjk_count(text)} 字）")
                 elif level == "image_pdf":
                     d["evidence_level"] = "title"
                     image_pdf += 1
@@ -534,11 +568,16 @@ class Pipeline:
         if pdf_fallback["ocr"] or pdf_fallback["table"]:
             self._log(f"PDF 兜底：扫描件 OCR {pdf_fallback['ocr']} 份，"
                       f"表格还原 {pdf_fallback['table']} 份")
-        self._log(f"正文解析完成：成功 {ok}，图片型 {image_pdf}，失败 {failed}")
+        self.stats["fetch"] = {"ok": ok, "reused": reused, "image_pdf": image_pdf,
+                               "failed": failed, "backend": backends}
+        self._log(f"正文解析完成：成功 {ok}，沿用未变 {reused}，图片型 {image_pdf}，失败 {failed}")
+        if backends:
+            self._log(
+                "抽取后端：" + "，".join(f"{k} {v} 份" for k, v in sorted(backends.items())))
         store.add_documents(self.docs)
         self._save_cp(3)
         self._step(3, "正文解析", "done",
-                   f"全文 {ok} · 图片 {image_pdf} · 失败 {failed}")
+                   f"全文 {ok} · 沿用 {reused} · 图片 {image_pdf} · 失败 {failed}")
 
     # ---- 4. 抽取 ----
     def _s4_extract(self) -> None:

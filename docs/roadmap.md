@@ -136,6 +136,67 @@
   ubuntu 继续保留 Python 3.10 / 3.12 双版本与数据库初始化、自检门禁。
 - 验收：三平台定期跑同一套自测（已达成）；浏览器冒烟仍只在 ubuntu 执行，前端构建跨平台未单独覆盖。
 
+### P4 采集层正文抽取与内容指纹（已完成）
+
+- 现状（改前）：网页正文由 `services/discover.py` 直接调 `core/textproc.extract_main` 自研规则抽取，
+  没有可切换的抽取后端；同一 URL 的正文没有指纹，重复材料每次都重新解析。
+- 已完成（2026-12-04）：新增 `services/bodytext.py` 收口网页正文入口，开关 `MINGJIAN_EXTRACT=builtin|trafilatura`
+  （配置项 `extract`）；trafilatura 作为可选依赖（`[project.optional-dependencies]` 的 `extract` 组，与
+  `postgres` / `mysql` 同构），未安装、导入失败、抽取为空或不足 150 个中文字时静默回退内置实现，
+  对外契约不变（仍是正文文本 + 实际后端名）。
+- 已完成（2026-12-04）：`documents` 表新增 `content_hash`（`core/textproc.content_hash`：去掉空白与零宽字符后
+  取 SHA-256，不删标点），`infra/schema.py` 单一来源，`tools/dbinit.py --all` 已重生成三份方言 SQL，
+  旧库由 `store._PATCH_COLUMNS` 启动补列。
+- 已完成（2026-12-04）：第 3 步抓正文前先比对同一材料的原始响应哈希（`extra.raw_hash`）与已有正文：
+  完全一致就沿用上次正文（`backend=cached`），不重复解析；`runs.stats.fetch` 新增 `reused`，
+  与 `ok` / `image_pdf` / `failed` 并列；解析后端写入 `documents.extra.extract` 便于回放核对。
+- 说明：指纹复用只作用于进入 `max_fetch` 预算、被重新抓取的材料；未抓取材料沿用第 2 步清单，
+  不额外消耗请求。默认后端仍为 `builtin`，未做真实页面新旧后端的长度 / 噪声 / 字段命中对比，
+  因此暂不切换默认值（`trafilatura` 需另装 `extract` 可选依赖）。
+- 验收：自测覆盖「后端切换」「trafilatura 缺失或抽取过短回退」「指纹空白与零宽归一」「正文变化指纹不同」
+  「响应哈希未变沿用上次解析并计 `reused`」五条（已达成）。
+- 边界：不引入浏览器渲染与反爬绕过；trafilatura 只做正文与元数据抽取，不接管列表页解析；
+  指纹只用于去重与复用，不参与事实判定。
+
+### P4 事实级证据定位（已完成）
+
+- 现状（改前）：事实带材料引用与证据句，但没有到原文的字符级定位，核对需要自行翻原文。
+- 已完成（2026-12-04）：`facts` 表新增 `quote_start` / `quote_end`（证据句在正文中的原始字符区间，
+  不做归一化，避免展示错位）与 `page_no`；`extract._locate` 先找整句，找不到时按 120 / 80 / 40 / 20 字
+  前缀回退，仍找不到记 `-1/-1/0`，不猜位置；跨源合并替换证据句时偏移同步取新来源。
+- 已完成（2026-12-04）：`page_no` 只在材料带分页偏移（`documents.extra.page_offsets`，目前为人工上传的
+  分页文件）时按 `bisect` 得出；网页与网页 PDF 没有可靠分页信息，保持 0，前端不显示页码。
+- 已完成（2026-12-04）：新增 `GET /api/company/doc/<doc_id>` 返回已存正文与指纹；事实卡片「查看原文」
+  （`web/src/features/company/components/DocPeek.vue`）三级降级——按偏移高亮 → 偏移失效时按证据句
+  `indexOf` → 仍找不到就展示全文并标注「证据定位不可用」；材料未存正文或正文为空时只提示并保留
+  「打开原文」链接；旧数据偏移为 -1 时保持现有展示，不做批量回填。
+- 验收：自测覆盖「偏移切片与证据句一致」「前缀回退」「无关句返回 -1」「分页偏移给页码」四条（已达成）；
+  页面抽查由事实卡片人工完成。
+- 边界：只做定位与展示，不改事实生成与校验逻辑；不额外保存材料副本。
+
+### P4 竞品监控页（已完成）
+
+- 现状（改前）：竞品追踪依赖公告与资讯检索，竞品官网产品页、价格页等静态入口没有持续监控，
+  每次运行全量重采，没有「只看变化」的通道。
+- 已完成（2026-12-04）：新增 `watch_targets`（竞品、URL、选择器、频率、关注关键词、启用状态、上次状态）
+  与 `watch_snapshots`（目标、抓取时间、指纹、正文摘要、差异摘要、是否变化）两表，走 `schema.py`
+  与 `dbinit` 重生成；新增 `services/watch.py`。
+- 已完成（2026-12-04）：首次抓取只建基线不告警；正文未变不追加快照；变化未命中关注关键词时更新基线
+  但不推送（过滤导航、时间戳噪音）；命中才写 `changed=1`、生成 unified diff 摘要并复用 `push.send_all`
+  推送，推送失败或渠道未配置不影响变化落库。
+- 已完成（2026-12-04）：后台线程随服务启停，30 秒检查一次，复用数据库租约 `"watch"` 与 `next_run_at`
+  条件领取，多副本不会重复抓取；手动检查同样走条件领取。选择器为 stdlib 实现的最小 CSS 子集
+  （tag / #id / .class，空格表示层级），未命中或命中为空时降级整页并记录原因，不做脚本执行。
+- 已完成（2026-12-04）：接口挂在 `/api/competitor-tracking/watch`（列表 / 新增 / 修改 / 删除 / 立即检查 /
+  历史快照），沿用任务域与角色门槛（读 viewer、写 analyst），操作写审计；前端竞品追踪页新增
+  「页面监控」面板（`web/src/features/competitor/components/WatchPanel.vue`），支持频率、选择器、
+  关注词、最近变化与历史。
+- 验收：自测覆盖「地址与频率校验」「选择器命中与降级」「diff 摘要」「基线不告警」「未变不记」
+  「关键词未命中也更新基线」「命中才推送」「渠道未配置不推送」「手动领取互斥」「删除连带快照」
+  十条（已达成）；跨进程租约与调度共用同一机制，未单独跑双进程监控用例。
+- 边界：只监控公开页面，不做登录态、不注入脚本、不引入浏览器池；频率下限 60 分钟、上限 7 天，
+  每个竞品最多 20 个监控页；只存摘要与指纹，不存整页快照。
+
 ## 二、迁移到新电脑
 
 ### 1. 代码与工具链
@@ -173,8 +234,8 @@ cd web && npm ci && npm run build && cd ..
 
 ```bash
 python -m mingjian db --counts        # 各表行数
-python tools/dbinit.py --check        # 16 表 / 27 索引与 schema 一致
-python tools/selftest_all.py          # 88 项断言
+python tools/dbinit.py --check        # 18 表 / 31 索引与 schema 一致
+python tools/selftest_all.py          # 94 项断言
 python -m mingjian serve --no-open    # 或 docker compose up -d
 ```
 

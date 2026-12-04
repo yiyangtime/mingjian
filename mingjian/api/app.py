@@ -22,6 +22,7 @@ from ..core.log import get as _get_logger
 from ..infra import llmcfg, scheduler, store
 from ..runtime import jobs
 from ..services import auth as authsvc
+from ..services import watch as watchsvc
 from .routes import register_all
 
 LOG = _get_logger("api")
@@ -68,7 +69,11 @@ async def _lifespan(app: FastAPI):
     # 定时任务只在 serve 进程里跑；多个进程靠数据库租约选出一个
     if scheduler.start(jobs._start_scheduled):
         LOG.info("定时调度线程已启动（每 20 秒检查一次）")
+    # 页面监控同样由租约选主，多副本不会重复抓取
+    if watchsvc.start():
+        LOG.info("页面监控线程已启动（每 30 秒检查一次）")
     yield
+    watchsvc.stop()
     scheduler.stop()
     jobs.stop_heartbeat()
 

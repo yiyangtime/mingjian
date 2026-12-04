@@ -10,6 +10,7 @@
   "host_interval": 0.45,
   "min_fact_conf": 0.45,
   "max_facts": 30,
+  "extract": "builtin",
   "llm_base": "",
   "llm_key": "",
   "llm_model": "",

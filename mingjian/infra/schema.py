@@ -93,6 +93,7 @@ TABLES: tuple[Table, ...] = (
             Col("published_at"),
             Col("body", "long"),
             Col("evidence_level"),
+            Col("content_hash", "text"),      # 正文指纹：判断材料是否发生变化
             Col("fetched_at"),
             Col("extra", "text"),
         ),
@@ -110,6 +111,9 @@ TABLES: tuple[Table, ...] = (
             Col("type_label"),
             Col("statement", "text"),
             Col("evidence_quote", "text"),
+            Col("quote_start", "int"),        # 证据句在正文中的字符区间；无正文时为空
+            Col("quote_end", "int"),
+            Col("page_no", "int"),            # 页码：仅分页来源（人工上传文件）可得
             Col("amount"),
             Col("event_date"),
             Col("confidence", "real"),
@@ -295,6 +299,44 @@ TABLES: tuple[Table, ...] = (
             Col("user_agent", "text"),
         ),
         indexes=(("idx_session_user", ("user_id",)),),
+    ),
+    Table(
+        "watch_targets",
+        cols=(
+            Col("id", pk=True),
+            Col("entity_key", notnull=True),
+            Col("company"),
+            Col("url", "text", notnull=True),
+            # 可选，CSS 子集：tag / #id / .class
+            Col("selector", "text"),
+            Col("interval_min", "int", default="1440"),
+            Col("keywords", "text"),                 # 关注关键词，命中才在摘录里标出
+            Col("enabled", "int", default="1"),
+            Col("next_run_at"),
+            Col("last_run_at"),
+            # baseline / unchanged / changed / error
+            Col("last_status"),
+            Col("last_error", "text"),
+            Col("created_at"),
+            Col("updated_at"),
+        ),
+        indexes=(("idx_watch_entity", ("entity_key",)),
+                 ("idx_watch_next", ("enabled", "next_run_at"))),
+    ),
+    Table(
+        "watch_snapshots",
+        cols=(
+            Col("id", "pk_auto"),
+            Col("target_id", notnull=True),
+            Col("run_at"),
+            Col("content_hash", "text"),
+            Col("title"),
+            Col("excerpt", "text"),
+            Col("diff_excerpt", "text"),
+            Col("changed", "int", default="0"),
+            Col("note", "text"),
+        ),
+        indexes=(("idx_watch_snap_target", ("target_id",)),),
     ),
 )
 
